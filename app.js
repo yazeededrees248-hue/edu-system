@@ -3,6 +3,7 @@
 var STORE_LEGACY = 'mudarris.v1';
 var STORE_PREFIX = 'mudarris.db.';
 var AUTH_KEY = 'mudarris.auth';
+var PKCE_KEY = 'mudarris.pkce';
 var STORE = STORE_LEGACY;
 
 var SUPABASE_URL = 'https://jnlfjjhbwmalinkqhhqs.supabase.co';
@@ -762,6 +763,11 @@ function viewAuth() {
   html += '<button class="btn primary block" data-act="auth-submit">' +
     (f.busy ? 'لحظة...' : (login ? 'دخول' : 'إنشاء الحساب')) + '</button>';
 
+  html += '<div class="or"><span>أو</span></div>' +
+    '<button class="btn ghost block google-btn" data-act="auth-google">' +
+    '<span class="gicon">G</span>الدخول بجوجل</button>' +
+    '<div class="hint" style="margin-top:8px">لو أول مرة، جوجل بيعمل الحساب على طول بنفس الإيميل.</div>';
+
   html += '<div class="hint" style="margin-top:14px">بياناتك بتتحفظ على السيرفر وبتفتح من أي موبايل بنفس الحساب. ولو النت قطع، التطبيق بيكمل شغل عادي ويزامن لوحده لما يرجع.</div>';
   return html;
 }
@@ -1061,6 +1067,7 @@ document.addEventListener('click', function (e) {
     return;
   }
   if (act === 'auth-submit') { submitAuth(); return; }
+  if (act === 'auth-google') { startGoogle(); return; }
   if (act === 'ask-signout') {
     openSheet({
       type: 'signout', title: 'تسجيل الخروج',
@@ -1108,6 +1115,7 @@ document.addEventListener('click', function (e) {
 
 function init() {
   state.month = monthKey(new Date());
+  var back = oauthReturn();
   state.auth = loadAuth();
   if (state.auth) STORE = STORE_PREFIX + state.auth.user_id;
   load();
@@ -1153,6 +1161,11 @@ function init() {
     }
   });
 
+  if (back && back.error) {
+    state.authForm = { mode: 'login', email: '', error: back.error, busy: false, notice: '' };
+    draw();
+  }
+  if (back && back.pkce) { finishPkce(back.pkce, back.verifier); return; }
   if (state.auth) syncNow();
 }
 
@@ -1275,6 +1288,107 @@ function signIn(email, password) {
     var s = sessionFrom(data);
     if (!s) throw new Error('مش قادر أفتح الجلسة');
     return enterApp(s);
+  });
+}
+
+// ===== الدخول بجوجل =====
+
+function jwtClaims(t) {
+  try {
+    var part = String(t).split('.')[1];
+    if (!part) return {};
+    part = part.replace(/-/g, '+').replace(/_/g, '/');
+    while (part.length % 4) part += '=';
+    var bin = atob(part);
+    var json = decodeURIComponent(Array.prototype.map.call(bin, function (c) {
+      return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+    }).join(''));
+    return JSON.parse(json) || {};
+  } catch (e) { return {}; }
+}
+
+function b64url(bytes) {
+  var bin = '';
+  new Uint8Array(bytes).forEach(function (b) { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function randHex(n) {
+  var a = new Uint8Array(n);
+  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(a);
+  else for (var i = 0; i < n; i++) a[i] = Math.floor(Math.random() * 256);
+  return Array.prototype.map.call(a, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+}
+
+function appRedirect() {
+  return location.origin + location.pathname;
+}
+
+function startGoogle() {
+  if (!online()) { setAuthError('محتاج نت علشان تسجل بجوجل', state.authForm.email); return; }
+  var url = SUPABASE_URL + '/auth/v1/authorize?provider=google&redirect_to=' + encodeURIComponent(appRedirect());
+  var verifier = randHex(32);
+  try { localStorage.setItem(PKCE_KEY, verifier); } catch (e) { }
+  state.authForm = { mode: state.authForm.mode, email: state.authForm.email, error: '', busy: true, notice: 'بيفتح جوجل...' };
+  draw();
+  if (window.crypto && crypto.subtle && crypto.subtle.digest) {
+    crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)).then(function (d) {
+      location.href = url + '&code_challenge=' + b64url(d) + '&code_challenge_method=s256';
+    }).catch(function () { location.href = url; });
+  } else {
+    location.href = url;
+  }
+}
+
+function oauthReturn() {
+  var hash = location.hash || '';
+  var search = location.search || '';
+  var p = {};
+
+  if (hash.indexOf('access_token=') >= 0 || hash.indexOf('error=') >= 0) {
+    hash.replace(/^#/, '').split('&').forEach(function (part) {
+      var k = part.indexOf('=');
+      if (k > 0) p[decodeURIComponent(part.slice(0, k))] = decodeURIComponent(part.slice(k + 1).replace(/\+/g, ' '));
+    });
+    history.replaceState(null, '', location.pathname + search + '#/groups');
+    if (p.error) return { error: p.error_description || p.error };
+    if (p.access_token) {
+      var claims = jwtClaims(p.access_token);
+      if (!claims.sub) return { error: 'الدخول بجوجل رجع من غير بيانات، جرب تاني' };
+      saveAuth({
+        access_token: p.access_token,
+        refresh_token: p.refresh_token || '',
+        expires_at: Math.floor(Date.now() / 1000) + (Number(p.expires_in) || 3600),
+        user_id: claims.sub,
+        email: claims.email || ''
+      });
+      return { ok: true };
+    }
+  }
+
+  var m = /[?&]code=([^&]+)/.exec(search);
+  if (m) {
+    var verifier = '';
+    try { verifier = localStorage.getItem(PKCE_KEY) || ''; } catch (e) { }
+    history.replaceState(null, '', location.pathname + '#/groups');
+    if (!verifier) return { error: 'كمّل الدخول بجوجل من زرار "الدخول بجوجل" في التطبيق' };
+    return { pkce: decodeURIComponent(m[1]), verifier: verifier };
+  }
+  return null;
+}
+
+function finishPkce(code, verifier) {
+  state.authForm = { mode: 'login', email: '', error: '', busy: true, notice: 'بنجيب حساب جوجل...' };
+  draw();
+  authCall('/token?grant_type=pkce', { auth_code: code, code_verifier: verifier }).then(function (data) {
+    try { localStorage.removeItem(PKCE_KEY); } catch (e) { }
+    var s = sessionFrom(data);
+    if (!s) throw new Error('مش قادر أفتح الجلسة');
+    return enterApp(s);
+  }).then(function () {
+    toast('أهلاً بيك');
+  }).catch(function () {
+    setAuthError('الدخول بجوجل مكمّلش، جرب تاني', '');
   });
 }
 
