@@ -1,4 +1,4 @@
-var CACHE = 'mudarris-v11';
+var CACHE = 'mudarris-v12';
 var ASSETS = ['./', './index.html', './app.js', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', function (e) {
@@ -28,6 +28,22 @@ self.addEventListener('fetch', function (e) {
   var url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
   if (url.pathname.slice(-6) === 'sw.js') return;
+
+  // صفحة التطبيق نفسها بتتجاب من الشبكة الأول علشان التحديث يوصل من أول مرة
+  if (e.request.mode === 'navigate') {
+    e.respondWith(
+      fetch(e.request).then(function (res) {
+        if (res && res.status === 200) {
+          var fresh = res.clone();
+          caches.open(CACHE).then(function (c) { c.put(e.request, fresh); });
+        }
+        return res;
+      }).catch(function () {
+        return caches.match('./index.html');
+      })
+    );
+    return;
+  }
 
   e.respondWith(
     caches.match(e.request).then(function (hit) {

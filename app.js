@@ -1760,23 +1760,36 @@ function online() {
   return navigator.onLine !== false;
 }
 
+// كل صف في نفس الجدول بيتطلع بنفس الأعمدة بالظبط، لأن السيرفر بيرفض الدفعة كلها لو الأعمدة مختلفة
 function toRow(t, r) {
-  if (t === 'groups') {
-    return { id: r.id, name: r.name, fee: Number(r.fee) || 0, created_at: r.createdAt, updated_at: r.updatedAt, deleted: false };
-  }
-  if (t === 'students') {
-    var st = { id: r.id, group_id: r.groupId, name: r.name, phone: r.phone || '', created_at: r.createdAt, updated_at: r.updatedAt, deleted: false };
-    if (r.inviteCode) st.invite_code = r.inviteCode;
-    return st;
-  }
-  if (t === 'sessions') {
-    return { id: r.id, group_id: r.groupId, date: r.date, records: r.records || {}, created_at: r.createdAt, updated_at: r.updatedAt, deleted: false };
-  }
-  return {
-    id: r.id, group_id: r.groupId, student_id: r.studentId, month: r.month,
-    amount: Number(r.amount) || 0, date: r.date, note: r.note || '',
-    created_at: r.createdAt, updated_at: r.updatedAt, deleted: false
+  var now = new Date().toISOString();
+  var row = {
+    id: r.id,
+    created_at: r.created_at || r.createdAt || now,
+    updated_at: r.updated_at || r.updatedAt || now,
+    deleted: !!r.deleted
   };
+  if (t === 'groups') {
+    row.name = r.name || '';
+    row.fee = Number(r.fee) || 0;
+  } else if (t === 'students') {
+    row.group_id = r.group_id || r.groupId || null;
+    row.name = r.name || '';
+    row.phone = r.phone || '';
+    row.invite_code = r.invite_code || r.inviteCode || null;
+  } else if (t === 'sessions') {
+    row.group_id = r.group_id || r.groupId || null;
+    row.date = r.date || null;
+    row.records = r.records || {};
+  } else {
+    row.group_id = r.group_id || r.groupId || null;
+    row.student_id = r.student_id || r.studentId || null;
+    row.month = r.month || '';
+    row.amount = Number(r.amount) || 0;
+    row.date = r.date || null;
+    row.note = r.note || '';
+  }
+  return row;
 }
 
 function fromRow(t, row) {
@@ -1861,10 +1874,10 @@ function pushAll() {
     var rows = state.db[t].map(function (r) { return toRow(t, r); });
     Object.keys(state.tomb[t]).forEach(function (id) {
       var item = state.tomb[t][id];
-      var row = {};
-      Object.keys(item.row).forEach(function (k) { row[k] = item.row[k]; });
+      var row = toRow(t, item.row || {});
+      row.id = id;
       row.deleted = true;
-      row.updated_at = item.at;
+      row.updated_at = item.at || row.updated_at;
       rows.push(row);
     });
     if (!rows.length) return Promise.resolve();
@@ -1972,9 +1985,12 @@ function syncNow() {
   state.sync = { state: 'busy', at: state.sync.at, msg: '' };
   updateSyncBar();
 
+  var pushErr = null;
   return pushAll()
+    .then(function () { pushErr = null; }, function (err) { pushErr = err; })
     .then(function () { return pullAll(); })
     .then(function () {
+      if (pushErr) throw pushErr;
       state.sync = { state: 'ok', at: Date.now(), msg: '' };
     })
     .catch(function (err) {
