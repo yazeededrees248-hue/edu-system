@@ -244,12 +244,14 @@ grant execute on function public.student_home() to authenticated;
 alter table public.groups add column if not exists grade text not null default '';
 alter table public.groups add column if not exists capacity integer not null default 20;
 alter table public.students add column if not exists grade text not null default '';
+alter table public.students add column if not exists guardian_phone text not null default '';
 
 -- 8) حساب الطالب: اسمه ورقمه ومرحلته (قبل ما ينضم لأي مجموعة)
 create table if not exists public.student_profiles (
   user_id uuid primary key references auth.users(id) on delete cascade,
   name text not null default '',
   phone text not null default '',
+  guardian_phone text not null default '',
   grade text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -269,6 +271,7 @@ create table if not exists public.requests (
   student_user_id uuid not null,
   name text not null default '',
   phone text not null default '',
+  guardian_phone text not null default '',
   grade text not null default '',
   status text not null default 'pending',
   created_at timestamptz not null default now(),
@@ -290,7 +293,9 @@ create policy edu_requests_teacher on public.requests
   with check (teacher_id = auth.uid());
 
 -- 10) دوال الطالب: حفظ بياناته، حالته، المجموعات المتاحة، وطلب الانضمام
-create or replace function public.student_profile_save(p_name text, p_phone text, p_grade text)
+drop function if exists public.student_profile_save(text, text, text);
+
+create or replace function public.student_profile_save(p_name text, p_phone text, p_guardian text, p_grade text)
 returns jsonb
 language plpgsql
 security definer
@@ -300,12 +305,15 @@ declare
   uid uuid := auth.uid();
 begin
   if uid is null then return jsonb_build_object('ok', false, 'error', 'auth'); end if;
+  if coalesce(btrim(p_name), '') = '' then return jsonb_build_object('ok', false, 'error', 'name'); end if;
   if coalesce(btrim(p_phone), '') = '' then return jsonb_build_object('ok', false, 'error', 'phone'); end if;
+  if coalesce(btrim(p_guardian), '') = '' then return jsonb_build_object('ok', false, 'error', 'guardian'); end if;
   if coalesce(btrim(p_grade), '') = '' then return jsonb_build_object('ok', false, 'error', 'grade'); end if;
-  insert into public.student_profiles (user_id, name, phone, grade)
-  values (uid, coalesce(btrim(p_name), ''), btrim(p_phone), btrim(p_grade))
+  insert into public.student_profiles (user_id, name, phone, guardian_phone, grade)
+  values (uid, btrim(p_name), btrim(p_phone), btrim(p_guardian), btrim(p_grade))
   on conflict (user_id) do update
-    set name = excluded.name, phone = excluded.phone, grade = excluded.grade, updated_at = now();
+    set name = excluded.name, phone = excluded.phone, guardian_phone = excluded.guardian_phone,
+        grade = excluded.grade, updated_at = now();
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -326,7 +334,7 @@ begin
   if uid is null then return null; end if;
   select * into pr from public.student_profiles where user_id = uid;
   prof := case when pr.user_id is null then null
-    else jsonb_build_object('name', pr.name, 'phone', pr.phone, 'grade', pr.grade) end;
+    else jsonb_build_object('name', pr.name, 'phone', pr.phone, 'guardian_phone', pr.guardian_phone, 'grade', pr.grade) end;
 
   select * into st from public.students
    where student_user_id = uid and not deleted
@@ -339,7 +347,7 @@ begin
       'profile', prof,
       'request', null,
       'member', jsonb_build_object(
-        'student', jsonb_build_object('id', st.id, 'name', st.name, 'phone', st.phone),
+        'student', jsonb_build_object('id', st.id, 'name', st.name, 'phone', st.phone, 'guardian_phone', st.guardian_phone),
         'group', jsonb_build_object('id', gr.id, 'name', gr.name, 'fee', gr.fee, 'grade', gr.grade),
         'attendance', coalesce((
           select jsonb_agg(jsonb_build_object(
@@ -430,8 +438,8 @@ begin
   if exists (select 1 from public.requests r where r.student_user_id = uid and r.status = 'pending' and not r.deleted) then
     return jsonb_build_object('ok', false, 'error', 'pending');
   end if;
-  insert into public.requests (teacher_id, group_id, student_user_id, name, phone, grade)
-  values (gr.user_id, gr.id, uid, pr.name, pr.phone, pr.grade);
+  insert into public.requests (teacher_id, group_id, student_user_id, name, phone, guardian_phone, grade)
+  values (gr.user_id, gr.id, uid, pr.name, pr.phone, pr.guardian_phone, pr.grade);
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -466,6 +474,7 @@ begin
     'id', r.id,
     'name', r.name,
     'phone', r.phone,
+    'guardian_phone', r.guardian_phone,
     'grade', r.grade,
     'group', coalesce((select g.name from public.groups g where g.id = r.group_id), ''),
     'created_at', r.created_at
@@ -511,8 +520,8 @@ begin
     return jsonb_build_object('ok', false, 'error', 'full');
   end if;
 
-  insert into public.students (id, group_id, name, phone, grade, user_id, student_user_id, joined_at)
-  values (gen_random_uuid(), gr.id, rq.name, rq.phone, coalesce(nullif(rq.grade, ''), gr.grade), gr.user_id, rq.student_user_id, now())
+  insert into public.students (id, group_id, name, phone, guardian_phone, grade, user_id, student_user_id, joined_at)
+  values (gen_random_uuid(), gr.id, rq.name, rq.phone, rq.guardian_phone, coalesce(nullif(rq.grade, ''), gr.grade), gr.user_id, rq.student_user_id, now())
   returning id into new_id;
 
   update public.requests set status = 'accepted', updated_at = now() where id = rq.id;
@@ -520,14 +529,14 @@ begin
 end $$;
 
 -- 12) الدوال دي للحسابات المسجلة بس
-revoke all on function public.student_profile_save(text, text, text) from public;
+revoke all on function public.student_profile_save(text, text, text, text) from public;
 revoke all on function public.student_state() from public;
 revoke all on function public.student_groups() from public;
 revoke all on function public.student_request(uuid) from public;
 revoke all on function public.teacher_me() from public;
 revoke all on function public.teacher_requests() from public;
 revoke all on function public.teacher_decide(uuid, boolean) from public;
-revoke all on function public.student_profile_save(text, text, text) from anon;
+revoke all on function public.student_profile_save(text, text, text, text) from anon;
 revoke all on function public.student_state() from anon;
 revoke all on function public.student_groups() from anon;
 revoke all on function public.student_request(uuid) from anon;
@@ -535,7 +544,7 @@ revoke all on function public.teacher_me() from anon;
 revoke all on function public.teacher_requests() from anon;
 revoke all on function public.teacher_decide(uuid, boolean) from anon;
 
-grant execute on function public.student_profile_save(text, text, text) to authenticated;
+grant execute on function public.student_profile_save(text, text, text, text) to authenticated;
 grant execute on function public.student_state() to authenticated;
 grant execute on function public.student_groups() to authenticated;
 grant execute on function public.student_request(uuid) to authenticated;
