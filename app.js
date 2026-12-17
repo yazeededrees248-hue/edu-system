@@ -973,7 +973,10 @@ function detectMode() {
       return;
     }
     if (!state.mode) { state.mode = 'ask'; writeStore(); draw(); }
-  }).catch(function () { });
+  }).catch(function () {
+    var rows = state.db.groups.length || state.db.students.length || state.db.sessions.length || state.db.payments.length;
+    if (!state.mode && !rows && online()) { state.mode = 'ask'; writeStore(); draw(); }
+  });
 }
 
 function syncStudent() {
