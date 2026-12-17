@@ -256,6 +256,13 @@ create table if not exists public.student_profiles (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table public.student_profiles add column if not exists name text not null default '';
+alter table public.student_profiles add column if not exists phone text not null default '';
+alter table public.student_profiles add column if not exists guardian_phone text not null default '';
+alter table public.student_profiles add column if not exists grade text not null default '';
+alter table public.student_profiles add column if not exists created_at timestamptz not null default now();
+alter table public.student_profiles add column if not exists updated_at timestamptz not null default now();
+
 alter table public.student_profiles enable row level security;
 drop policy if exists edu_profile_own on public.student_profiles;
 create policy edu_profile_own on public.student_profiles
@@ -278,6 +285,18 @@ create table if not exists public.requests (
   updated_at timestamptz not null default now(),
   deleted boolean not null default false
 );
+alter table public.requests add column if not exists teacher_id uuid not null default auth.uid();
+alter table public.requests add column if not exists group_id uuid;
+alter table public.requests add column if not exists student_user_id uuid;
+alter table public.requests add column if not exists name text not null default '';
+alter table public.requests add column if not exists phone text not null default '';
+alter table public.requests add column if not exists guardian_phone text not null default '';
+alter table public.requests add column if not exists grade text not null default '';
+alter table public.requests add column if not exists status text not null default 'pending';
+alter table public.requests add column if not exists created_at timestamptz not null default now();
+alter table public.requests add column if not exists updated_at timestamptz not null default now();
+alter table public.requests add column if not exists deleted boolean not null default false;
+
 create index if not exists requests_teacher_idx on public.requests (teacher_id, status);
 create unique index if not exists requests_one_pending on public.requests (student_user_id)
   where status = 'pending' and deleted = false;
