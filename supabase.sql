@@ -569,3 +569,32 @@ grant execute on function public.student_request(uuid) to authenticated;
 grant execute on function public.teacher_me() to authenticated;
 grant execute on function public.teacher_requests() to authenticated;
 grant execute on function public.teacher_decide(uuid, boolean) to authenticated;
+
+-- 13) حذف الحساب من جوه التطبيق: الطالب أو المدرس بيمسح حسابه وكل حاجة ليه
+create or replace function public.delete_my_account()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+begin
+  if uid is null then return jsonb_build_object('ok', false, 'error', 'auth'); end if;
+
+  delete from public.requests where teacher_id = uid or student_user_id = uid;
+  delete from public.students where user_id = uid or student_user_id = uid;
+  delete from public.sessions where user_id = uid;
+  delete from public.payments where user_id = uid;
+  delete from public.groups where user_id = uid;
+  delete from public.student_profiles where user_id = uid;
+
+  delete from auth.users where id = uid;
+
+  return jsonb_build_object('ok', true);
+end $$;
+
+revoke all on function public.delete_my_account() from public;
+revoke all on function public.delete_my_account() from anon;
+grant execute on function public.delete_my_account() to authenticated;
+

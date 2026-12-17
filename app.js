@@ -818,6 +818,7 @@ function sheetSettings() {
     '<div class="hint" style="margin-top:12px">الاستيراد بيضيف اللي مش موجود، ومش بيمسح أي حاجة عندك.</div>' +
     '<button class="btn ghost block" style="margin-top:14px" data-act="ask-signout">تسجيل الخروج</button>' +
     '<button class="btn danger block mt" data-act="ask-clear">مسح كل البيانات</button>' +
+    '<button class="btn danger block mt" data-act="ask-delete-account">حذف الحساب</button>' +
     '<input id="f-import" type="file" accept="application/json,.json" hidden>';
 
   return sheetWrap('الإعدادات', body);
@@ -1137,6 +1138,7 @@ function sheetStudentAccount() {
   body += '<button class="btn primary block" data-act="student-refresh">' + I.upload + 'تحديث البيانات</button>';
   if (pr.phone) body += '<button class="btn ghost block mt" data-act="student-edit-profile">تعديل بياناتي</button>';
   body += '<button class="btn ghost block mt" data-act="ask-signout">تسجيل الخروج</button>';
+  body += '<button class="btn danger block mt" data-act="ask-delete-account">حذف الحساب</button>';
   return sheetWrap('الحساب', body);
 }
 
@@ -1357,6 +1359,53 @@ function viewAuth() {
   html += '<div class="hint" style="margin-top:14px">بياناتك بتتحفظ على السيرفر وبتفتح من أي موبايل بنفس الحساب. ولو النت قطع، التطبيق بيكمل شغل عادي ويزامن لوحده لما يرجع.</div>';
   html += '<button class="btn ghost block mt" data-act="nav" data-hash="#/">رجوع</button>';
   return html;
+}
+
+function askDeleteAccount() {
+  var student = state.mode === 'student';
+  var text = student
+    ? 'متأكد؟ الحذف نهائي. هيتشال حسابك، وهتتشال من مجموعة مدرسك، وكل بياناتك هتتمسح. مفيش رجوع بعد كده.'
+    : 'متأكد؟ الحذف نهائي. هيتشال حسابك، ومعاه كل مجموعاتك وطلابك وحضورهم ومدفوعاتهم. مفيش رجوع بعد كده.';
+  openSheet({
+    type: 'confirm',
+    title: 'حذف الحساب',
+    text: text,
+    label: 'حذف نهائي',
+    act: 'do-delete-account'
+  });
+}
+
+function deleteAccount() {
+  if (!online()) { toast('محتاج نت'); return; }
+  var a = state.auth;
+  rpc('delete_my_account', {}).then(function (res) {
+    if (!res || !res.ok) throw new Error('مش قادر أحذف الحساب');
+    try {
+      if (a && a.user_id) localStorage.removeItem(STORE_PREFIX + a.user_id);
+      localStorage.removeItem(AUTH_KEY);
+    } catch (e) { }
+    dropAuth();
+    STORE = STORE_LEGACY;
+    resetDb();
+    state.mode = '';
+    state.sstate = null;
+    state.sgroups = [];
+    state.reqs = [];
+    state.studentAt = 0;
+    state.editing = false;
+    state.sheet = null;
+    state.sync = { state: 'idle', at: 0, msg: '' };
+    state.authForm = { mode: 'login', email: '', error: '', busy: false, notice: '' };
+    state.studentAuth = { mode: 'signup', error: '', busy: false, notice: '' };
+    state.studentForm = { name: '', email: '', phone: '', guardian: '', grade: '', error: '', busy: false };
+    try { history.replaceState(null, '', location.pathname); } catch (e) { }
+    draw();
+    toast('تم حذف الحساب');
+  }).catch(function (err) {
+    state.sheet = null;
+    draw();
+    toast(serverErrorText(err));
+  });
 }
 
 function sheetSignOut(sh) {
@@ -1665,6 +1714,8 @@ document.addEventListener('click', function (e) {
   }
   if (act === 'auth-submit') { submitAuth(); return; }
   if (act === 'auth-google') { startGoogle(); return; }
+  if (act === 'ask-delete-account') { askDeleteAccount(); return; }
+  if (act === 'do-delete-account') { deleteAccount(); return; }
   if (act === 'ask-signout') {
     openSheet({
       type: 'signout', title: 'تسجيل الخروج',
