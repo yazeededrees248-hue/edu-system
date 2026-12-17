@@ -19,7 +19,8 @@ var state = {
   mode: '',
   sstate: null,
   sgroups: [],
-  studentForm: { name: '', phone: '', guardian: '', grade: '', error: '', busy: false },
+  studentForm: { name: '', email: '', phone: '', guardian: '', grade: '', error: '', busy: false },
+  studentAuth: { mode: 'signup', error: '', busy: false, notice: '' },
   editing: false,
   reqs: [],
   reqsAt: 0,
@@ -877,18 +878,103 @@ function viewStart() {
 }
 
 function viewStudentAuth() {
-  var f = state.authForm;
+  var f = state.studentAuth || { mode: 'signup', error: '', busy: false, notice: '' };
+  var sf = state.studentForm || {};
+  var login = f.mode === 'login';
   var html = '<div class="topbar">' +
     '<button class="icon-btn" data-act="nav" data-hash="#/">' + I.back + '</button>' +
-    '<div class="grow"><h1>تسجيل كطالب</h1>' +
-    '<div class="sub">سجّل بجوجل، اختار مجموعتك، والمدرس يوافق</div></div></div>';
-  html += '<div class="hero auth-hero"><div class="auth-title">ادخل بجوجل</div>' +
-    '<div class="auth-sub">بعد ما تدخل هنسألك على رقم تليفونك ومرحلتك، وبعدها تشوف المجموعات المتاحة في مرحلتك وتطلب تنضم.</div></div>';
+    '<div class="grow"><h1>' + (login ? 'دخول الطالب' : 'تسجيل كطالب') + '</h1>' +
+    '<div class="sub">' + (login ? 'ادخل بالإيميل والباسورد' : 'املا البيانات دي بالترتيب') + '</div></div></div>';
+
+  if (!login) {
+    html += '<label class="field"><span>الاسم رباعي</span>' +
+      '<input id="f-sname" type="text" placeholder="الاسم الأول - اسم الأب - اسم الجد - اسم العائلة" value="' + esc(sf.name || '') + '"></label>';
+  }
+  html += '<label class="field"><span>البريد الإلكتروني</span>' +
+    '<input id="f-semail" type="email" dir="ltr" inputmode="email" autocomplete="email" spellcheck="false" value="' + esc(sf.email || '') + '"></label>';
+  if (!login) {
+    html += '<label class="field"><span>رقم تليفونك</span>' +
+      '<input id="f-sphone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="' + esc(sf.phone || '') + '"></label>';
+    html += '<label class="field"><span>رقم ولي الأمر</span>' +
+      '<input id="f-sguardian" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="' + esc(sf.guardian || '') + '"></label>';
+  }
+  html += '<label class="field"><span>باسورد للحساب</span>' +
+    '<input id="f-spass" type="password" dir="ltr" autocomplete="' + (login ? 'current-password' : 'new-password') + '"' +
+    (login ? '' : ' placeholder="٦ حروف أو أرقام على الأقل"') + '></label>';
+  if (!login) {
+    html += '<label class="field"><span>تأكيد الباسورد</span>' +
+      '<input id="f-spass2" type="password" dir="ltr" autocomplete="new-password"></label>';
+  }
+
   if (f.error) html += '<div class="note">' + esc(f.error) + '</div>';
   if (f.notice) html += '<div class="note ok">' + esc(f.notice) + '</div>';
-  html += '<button class="btn primary block google-btn" data-act="student-google"><span class="gicon">G</span>الدخول بجوجل</button>';
-  html += '<div class="hint" style="margin-top:10px">لو أول مرة، جوجل بيعمل الحساب على طول بنفس الإيميل.</div>';
+
+  html += '<button class="btn primary block" data-act="student-auth-submit">' +
+    (f.busy ? 'لحظة...' : (login ? 'دخول' : 'إنشاء الحساب')) + '</button>';
+  html += '<button class="btn ghost block mt" data-act="student-auth-mode" data-mode="' + (login ? 'signup' : 'login') + '">' +
+    (login ? 'معندكش حساب؟ اعمل حساب' : 'عندك حساب؟ سجّل الدخول') + '</button>';
+  html += '<div class="or"><span>أو</span></div>';
+  html += '<button class="btn ghost block google-btn" data-act="student-google"><span class="gicon">G</span>الدخول بجوجل</button>';
+  html += '<div class="hint" style="margin-top:10px">لو حسابك متعمول بجوجل، ادخل بجوجل وهتلاقي بياناتك زي ما هي.</div>';
   return html;
+}
+
+function submitStudentAuth() {
+  var f = state.studentAuth || { mode: 'signup', error: '', busy: false, notice: '' };
+  var login = f.mode === 'login';
+  var val = function (id) { var e = document.getElementById(id); return e ? String(e.value || '') : ''; };
+
+  var email = val('f-semail').trim().toLowerCase();
+  var pass = val('f-spass');
+  var form = {
+    name: val('f-sname').trim().replace(/\s+/g, ' '),
+    email: email,
+    phone: val('f-sphone').trim(),
+    guardian: val('f-sguardian').trim(),
+    grade: (state.studentForm && state.studentForm.grade) || ''
+  };
+
+  var bad = function (msg) {
+    state.studentForm = form;
+    state.studentAuth = { mode: f.mode, error: msg, busy: false, notice: '' };
+    draw();
+  };
+
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return bad('اكتب بريد إلكتروني صحيح');
+  if (pass.length < 6) return bad('الباسورد لازم ٦ حروف أو أرقام على الأقل');
+  if (!login) {
+    if (form.name.split(' ').filter(Boolean).length < 4) return bad('اكتب اسمك رباعي (٤ أسماء)');
+    if (form.phone.replace(/\D/g, '').length < 8) return bad('اكتب رقم تليفون صحيح');
+    if (form.guardian.replace(/\D/g, '').length < 8) return bad('اكتب رقم ولي الأمر');
+    if (pass !== val('f-spass2')) return bad('تأكيد الباسورد مش زي الباسورد');
+  }
+  if (!online()) return bad('محتاج نت مرة واحدة');
+
+  state.studentForm = form;
+  state.studentAuth = { mode: f.mode, error: '', busy: true, notice: '' };
+  draw();
+
+  var go = login ? signIn(email, pass) : signUp(email, pass);
+
+  go.then(function (r) {
+    if (r && r.confirm) {
+      state.studentAuth = {
+        mode: 'login', error: '', busy: false,
+        notice: 'بعتنا رسالة تأكيد على ' + email + '. افتحها، وبعدها سجّل الدخول من هنا.'
+      };
+      draw();
+      return;
+    }
+    if (login) {
+      return refreshStudent().then(function () { toast('أهلاً بيك'); });
+    }
+    return rpc('student_profile_save', { p_name: form.name, p_phone: form.phone, p_guardian: form.guardian, p_grade: '' })
+      .then(function () { return refreshStudent(); })
+      .then(function () { toast('تم إنشاء الحساب · اختار مرحلتك'); });
+  }).catch(function (err) {
+    state.studentAuth = { mode: f.mode, error: (err && err.message) || 'حصلت مشكلة', busy: false, notice: '' };
+    draw();
+  });
 }
 
 function viewStudentSide() {
@@ -909,16 +995,23 @@ function viewStudentSide() {
 
 function viewStudentSetup() {
   var f = state.studentForm;
-  var html = '<div class="topbar"><div class="grow"><h1>بياناتك</h1>' +
-    '<div class="sub">خطوتين صغيرين ونعرضلك مجموعات مرحلتك</div></div>' +
+  var pr = (state.sstate && state.sstate.profile) || null;
+  var gradeOnly = !!(pr && pr.name) && !state.editing;
+  var html = '<div class="topbar"><div class="grow"><h1>' + (gradeOnly ? 'مرحلتك الدراسية' : 'بياناتك') + '</h1>' +
+    '<div class="sub">' + (gradeOnly ? 'فاضل خطوة واحدة ونعرضلك المجموعات' : 'خطوتين صغيرين ونعرضلك مجموعات مرحلتك') + '</div></div>' +
     '<button class="icon-btn" data-act="sheet-student-account">' + I.more + '</button></div>';
-  html += '<label class="field"><span>اسمك رباعي</span>' +
-    '<input id="f-sname" type="text" placeholder="الاسم الأول - اسم الأب - اسم الجد - اسم العائلة" value="' + esc(f.name || '') + '"></label>';
-  html += '<label class="field"><span>رقم تليفونك</span>' +
-    '<input id="f-sphone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="' + esc(f.phone || '') + '"></label>';
-  html += '<label class="field"><span>رقم ولي الأمر</span>' +
-    '<input id="f-sguardian" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="' + esc(f.guardian || '') + '"></label>';
-  html += '<label class="field"><span>مرحلتك الدراسية</span><select id="f-sgrade">' + gradeOptions(f.grade) + '</select></label>';
+  if (!gradeOnly) {
+    html += '<label class="field"><span>اسمك رباعي</span>' +
+      '<input id="f-sname" type="text" placeholder="الاسم الأول - اسم الأب - اسم الجد - اسم العائلة" value="' + esc(f.name || '') + '"></label>';
+    html += '<label class="field"><span>رقم تليفونك</span>' +
+      '<input id="f-sphone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="' + esc(f.phone || '') + '"></label>';
+    html += '<label class="field"><span>رقم ولي الأمر</span>' +
+      '<input id="f-sguardian" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="' + esc(f.guardian || '') + '"></label>';
+  } else {
+    html += '<div class="card" style="padding:14px 16px;margin-bottom:14px"><div class="row-title">' + esc(pr.name) + '</div>' +
+      '<div class="row-sub" dir="ltr" style="text-align:right">' + esc(pr.phone || '') + '</div></div>';
+  }
+  html += '<label class="field"><span>مرحلتك الدراسية</span><select id="f-sgrade">' + gradeOptions(gradeOnly ? (pr.grade || '') : f.grade) + '</select></label>';
   if (f.error) html += '<div class="note">' + esc(f.error) + '</div>';
   html += '<button class="btn primary block" data-act="student-save-profile">' + (f.busy ? 'لحظة...' : 'كمّل') + '</button>';
   if (state.editing) {
@@ -1076,15 +1169,18 @@ function fillStudentForm(force) {
 }
 
 function submitProfile() {
-  var name = String((document.getElementById('f-sname') || {}).value || '').trim().replace(/\s+/g, ' ');
-  var phone = String((document.getElementById('f-sphone') || {}).value || '').trim();
-  var guardian = String((document.getElementById('f-sguardian') || {}).value || '').trim();
-  var grade = String((document.getElementById('f-sgrade') || {}).value || '').trim();
+  var pr = (state.sstate && state.sstate.profile) || null;
+  var gradeOnly = !!(pr && pr.name) && !state.editing;
+  var pick = function (id) { var e = document.getElementById(id); return e ? String(e.value || '') : ''; };
+  var name = gradeOnly ? pr.name : pick('f-sname').trim().replace(/\s+/g, ' ');
+  var phone = gradeOnly ? (pr.phone || '') : pick('f-sphone').trim();
+  var guardian = gradeOnly ? (pr.guardian_phone || '') : pick('f-sguardian').trim();
+  var grade = pick('f-sgrade').trim();
   var form = { name: name, phone: phone, guardian: guardian, grade: grade, error: '', busy: false };
 
-  if (name.split(' ').filter(Boolean).length < 4) { form.error = 'اكتب اسمك رباعي (٤ أسماء)'; state.studentForm = form; draw(); return; }
-  if (phone.replace(/\D/g, '').length < 8) { form.error = 'اكتب رقم تليفون صحيح'; state.studentForm = form; draw(); return; }
-  if (guardian.replace(/\D/g, '').length < 8) { form.error = 'اكتب رقم ولي الأمر'; state.studentForm = form; draw(); return; }
+  if (!gradeOnly && name.split(' ').filter(Boolean).length < 4) { form.error = 'اكتب اسمك رباعي (٤ أسماء)'; state.studentForm = form; draw(); return; }
+  if (!gradeOnly && phone.replace(/\D/g, '').length < 8) { form.error = 'اكتب رقم تليفون صحيح'; state.studentForm = form; draw(); return; }
+  if (!gradeOnly && guardian.replace(/\D/g, '').length < 8) { form.error = 'اكتب رقم ولي الأمر'; state.studentForm = form; draw(); return; }
   if (!grade) { form.error = 'اختار مرحلتك الدراسية'; state.studentForm = form; draw(); return; }
   if (!online()) { form.error = 'محتاج نت مرة واحدة'; state.studentForm = form; draw(); return; }
 
@@ -1582,6 +1678,12 @@ document.addEventListener('click', function (e) {
   if (act === 'signout') { signOut(); return; }
   if (act === 'sync-now') { syncNow(); return; }
   if (act === 'student-google') { startGoogle(); return; }
+  if (act === 'student-auth-submit') { submitStudentAuth(); return; }
+  if (act === 'student-auth-mode') {
+    state.studentAuth = { mode: el.getAttribute('data-mode') || 'signup', error: '', busy: false, notice: '' };
+    draw();
+    return;
+  }
   if (act === 'student-save-profile') { submitProfile(); return; }
   if (act === 'student-join') { submitRequest(el.getAttribute('data-id')); return; }
   if (act === 'student-edit-profile') { state.editing = true; fillStudentForm(true); closeSheet(); draw(); return; }

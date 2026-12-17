@@ -308,7 +308,6 @@ begin
   if coalesce(btrim(p_name), '') = '' then return jsonb_build_object('ok', false, 'error', 'name'); end if;
   if coalesce(btrim(p_phone), '') = '' then return jsonb_build_object('ok', false, 'error', 'phone'); end if;
   if coalesce(btrim(p_guardian), '') = '' then return jsonb_build_object('ok', false, 'error', 'guardian'); end if;
-  if coalesce(btrim(p_grade), '') = '' then return jsonb_build_object('ok', false, 'error', 'grade'); end if;
   insert into public.student_profiles (user_id, name, phone, guardian_phone, grade)
   values (uid, btrim(p_name), btrim(p_phone), btrim(p_guardian), btrim(p_grade))
   on conflict (user_id) do update
