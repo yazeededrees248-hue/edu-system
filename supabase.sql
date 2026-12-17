@@ -240,3 +240,305 @@ revoke all on function public.student_home() from public;
 revoke all on function public.student_home() from anon;
 grant execute on function public.join_with_code(text) to authenticated;
 grant execute on function public.student_home() to authenticated;
+-- 7) المجموعات: المرحلة الدراسية وعدد الأماكن
+alter table public.groups add column if not exists grade text not null default '';
+alter table public.groups add column if not exists capacity integer not null default 20;
+alter table public.students add column if not exists grade text not null default '';
+
+-- 8) حساب الطالب: اسمه ورقمه ومرحلته (قبل ما ينضم لأي مجموعة)
+create table if not exists public.student_profiles (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  name text not null default '',
+  phone text not null default '',
+  grade text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.student_profiles enable row level security;
+drop policy if exists edu_profile_own on public.student_profiles;
+create policy edu_profile_own on public.student_profiles
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+-- 9) طلبات الانضمام: الطالب يبعت، والمدرس يوافق أو يرفض
+create table if not exists public.requests (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  group_id uuid not null,
+  student_user_id uuid not null,
+  name text not null default '',
+  phone text not null default '',
+  grade text not null default '',
+  status text not null default 'pending',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  deleted boolean not null default false
+);
+create index if not exists requests_teacher_idx on public.requests (teacher_id, status);
+create unique index if not exists requests_one_pending on public.requests (student_user_id)
+  where status = 'pending' and deleted = false;
+alter table public.requests enable row level security;
+drop policy if exists edu_requests_read on public.requests;
+create policy edu_requests_read on public.requests
+  for select to authenticated
+  using (teacher_id = auth.uid() or student_user_id = auth.uid());
+drop policy if exists edu_requests_teacher on public.requests;
+create policy edu_requests_teacher on public.requests
+  for update to authenticated
+  using (teacher_id = auth.uid())
+  with check (teacher_id = auth.uid());
+
+-- 10) دوال الطالب: حفظ بياناته، حالته، المجموعات المتاحة، وطلب الانضمام
+create or replace function public.student_profile_save(p_name text, p_phone text, p_grade text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+begin
+  if uid is null then return jsonb_build_object('ok', false, 'error', 'auth'); end if;
+  if coalesce(btrim(p_phone), '') = '' then return jsonb_build_object('ok', false, 'error', 'phone'); end if;
+  if coalesce(btrim(p_grade), '') = '' then return jsonb_build_object('ok', false, 'error', 'grade'); end if;
+  insert into public.student_profiles (user_id, name, phone, grade)
+  values (uid, coalesce(btrim(p_name), ''), btrim(p_phone), btrim(p_grade))
+  on conflict (user_id) do update
+    set name = excluded.name, phone = excluded.phone, grade = excluded.grade, updated_at = now();
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function public.student_state()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  pr public.student_profiles;
+  st public.students;
+  gr public.groups;
+  rq public.requests;
+  prof jsonb;
+begin
+  if uid is null then return null; end if;
+  select * into pr from public.student_profiles where user_id = uid;
+  prof := case when pr.user_id is null then null
+    else jsonb_build_object('name', pr.name, 'phone', pr.phone, 'grade', pr.grade) end;
+
+  select * into st from public.students
+   where student_user_id = uid and not deleted
+   order by created_at desc
+   limit 1;
+
+  if st.id is not null then
+    select * into gr from public.groups where id = st.group_id;
+    return jsonb_build_object(
+      'profile', prof,
+      'request', null,
+      'member', jsonb_build_object(
+        'student', jsonb_build_object('id', st.id, 'name', st.name, 'phone', st.phone),
+        'group', jsonb_build_object('id', gr.id, 'name', gr.name, 'fee', gr.fee, 'grade', gr.grade),
+        'attendance', coalesce((
+          select jsonb_agg(jsonb_build_object(
+            'date', s.date,
+            'status', case when s.records->>st.id::text = 'p' then 'present' else 'absent' end
+          ) order by s.date desc)
+          from public.sessions s
+          where s.group_id = st.group_id and not s.deleted and s.records ? st.id::text
+        ), '[]'::jsonb),
+        'payments', coalesce((
+          select jsonb_agg(jsonb_build_object('month', p.month, 'amount', p.amount, 'date', p.date) order by p.month desc)
+          from public.payments p
+          where p.student_id = st.id and not p.deleted
+        ), '[]'::jsonb)
+      )
+    );
+  end if;
+
+  select * into rq from public.requests
+   where student_user_id = uid and not deleted
+   order by created_at desc
+   limit 1;
+
+  return jsonb_build_object(
+    'profile', prof,
+    'member', null,
+    'request', case when rq.id is null then null else jsonb_build_object(
+      'id', rq.id,
+      'status', rq.status,
+      'group', coalesce((select g2.name from public.groups g2 where g2.id = rq.group_id), ''),
+      'created_at', rq.created_at
+    ) end
+  );
+end $$;
+
+create or replace function public.student_groups()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  my_grade text;
+  res jsonb;
+begin
+  if uid is null then return '[]'::jsonb; end if;
+  select grade into my_grade from public.student_profiles where user_id = uid;
+  if my_grade is null or my_grade = '' then return '[]'::jsonb; end if;
+  select coalesce(jsonb_agg(x order by x->>'name'), '[]'::jsonb) into res from (
+    select jsonb_build_object(
+      'id', g.id,
+      'name', g.name,
+      'fee', g.fee,
+      'grade', g.grade,
+      'capacity', g.capacity,
+      'taken', (select count(*) from public.students s where s.group_id = g.id and not s.deleted)
+    ) as x
+    from public.groups g
+    where not g.deleted and g.grade = my_grade
+  ) t;
+  return coalesce(res, '[]'::jsonb);
+end $$;
+
+create or replace function public.student_request(p_group_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  pr public.student_profiles;
+  gr public.groups;
+  taken integer;
+begin
+  if uid is null then return jsonb_build_object('ok', false, 'error', 'auth'); end if;
+  select * into pr from public.student_profiles where user_id = uid;
+  if pr.user_id is null then return jsonb_build_object('ok', false, 'error', 'profile'); end if;
+  if exists (select 1 from public.students s where s.student_user_id = uid and not s.deleted) then
+    return jsonb_build_object('ok', false, 'error', 'member');
+  end if;
+  select * into gr from public.groups where id = p_group_id and not deleted;
+  if gr.id is null then return jsonb_build_object('ok', false, 'error', 'notfound'); end if;
+  if gr.grade <> pr.grade then return jsonb_build_object('ok', false, 'error', 'grade'); end if;
+  select count(*) into taken from public.students s where s.group_id = gr.id and not s.deleted;
+  if taken >= gr.capacity then return jsonb_build_object('ok', false, 'error', 'full'); end if;
+  if exists (select 1 from public.requests r where r.student_user_id = uid and r.status = 'pending' and not r.deleted) then
+    return jsonb_build_object('ok', false, 'error', 'pending');
+  end if;
+  insert into public.requests (teacher_id, group_id, student_user_id, name, phone, grade)
+  values (gr.user_id, gr.id, uid, pr.name, pr.phone, pr.grade);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- 11) دوال المدرس: طلباته، وقرار القبول أو الرفض
+create or replace function public.teacher_me()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+begin
+  if uid is null then return jsonb_build_object('teacher', false); end if;
+  return jsonb_build_object('teacher', exists (
+    select 1 from public.groups g where g.user_id = uid and not g.deleted
+  ));
+end $$;
+
+create or replace function public.teacher_requests()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  res jsonb;
+begin
+  if uid is null then return '[]'::jsonb; end if;
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', r.id,
+    'name', r.name,
+    'phone', r.phone,
+    'grade', r.grade,
+    'group', coalesce((select g.name from public.groups g where g.id = r.group_id), ''),
+    'created_at', r.created_at
+  ) order by r.created_at), '[]'::jsonb) into res
+  from public.requests r
+  where r.teacher_id = uid and r.status = 'pending' and not r.deleted;
+  return coalesce(res, '[]'::jsonb);
+end $$;
+
+create or replace function public.teacher_decide(p_request_id uuid, p_accept boolean)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  rq public.requests;
+  gr public.groups;
+  taken integer;
+  new_id uuid;
+begin
+  if uid is null then return jsonb_build_object('ok', false, 'error', 'auth'); end if;
+  select * into rq from public.requests
+   where id = p_request_id and teacher_id = uid and status = 'pending' and not deleted;
+  if rq.id is null then return jsonb_build_object('ok', false, 'error', 'notfound'); end if;
+
+  if not p_accept then
+    update public.requests set status = 'declined', updated_at = now() where id = rq.id;
+    return jsonb_build_object('ok', true, 'status', 'declined');
+  end if;
+
+  select * into gr from public.groups where id = rq.group_id;
+  if gr.id is null then return jsonb_build_object('ok', false, 'error', 'notfound'); end if;
+
+  if exists (select 1 from public.students s where s.student_user_id = rq.student_user_id and not s.deleted) then
+    update public.requests set status = 'accepted', updated_at = now() where id = rq.id;
+    return jsonb_build_object('ok', true, 'status', 'accepted', 'already', true);
+  end if;
+
+  select count(*) into taken from public.students s where s.group_id = gr.id and not s.deleted;
+  if taken >= gr.capacity then
+    return jsonb_build_object('ok', false, 'error', 'full');
+  end if;
+
+  insert into public.students (id, group_id, name, phone, grade, user_id, student_user_id, joined_at)
+  values (gen_random_uuid(), gr.id, rq.name, rq.phone, coalesce(nullif(rq.grade, ''), gr.grade), gr.user_id, rq.student_user_id, now())
+  returning id into new_id;
+
+  update public.requests set status = 'accepted', updated_at = now() where id = rq.id;
+  return jsonb_build_object('ok', true, 'status', 'accepted', 'student_id', new_id);
+end $$;
+
+-- 12) الدوال دي للحسابات المسجلة بس
+revoke all on function public.student_profile_save(text, text, text) from public;
+revoke all on function public.student_state() from public;
+revoke all on function public.student_groups() from public;
+revoke all on function public.student_request(uuid) from public;
+revoke all on function public.teacher_me() from public;
+revoke all on function public.teacher_requests() from public;
+revoke all on function public.teacher_decide(uuid, boolean) from public;
+revoke all on function public.student_profile_save(text, text, text) from anon;
+revoke all on function public.student_state() from anon;
+revoke all on function public.student_groups() from anon;
+revoke all on function public.student_request(uuid) from anon;
+revoke all on function public.teacher_me() from anon;
+revoke all on function public.teacher_requests() from anon;
+revoke all on function public.teacher_decide(uuid, boolean) from anon;
+
+grant execute on function public.student_profile_save(text, text, text) to authenticated;
+grant execute on function public.student_state() to authenticated;
+grant execute on function public.student_groups() to authenticated;
+grant execute on function public.student_request(uuid) to authenticated;
+grant execute on function public.teacher_me() to authenticated;
+grant execute on function public.teacher_requests() to authenticated;
+grant execute on function public.teacher_decide(uuid, boolean) to authenticated;

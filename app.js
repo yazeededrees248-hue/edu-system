@@ -17,9 +17,13 @@ var state = {
   auth: null,
   authForm: { mode: 'login', email: '', error: '', busy: false, notice: '' },
   mode: '',
-  student: null,
+  sstate: null,
+  sgroups: [],
+  studentForm: { name: '', phone: '', grade: '', error: '', busy: false },
+  editing: false,
+  reqs: [],
+  reqsAt: 0,
   studentAt: 0,
-  joinForm: { code: '', error: '', busy: false },
   month: '',
   sheet: null,
   sync: { state: 'idle', at: 0, msg: '' }
@@ -117,8 +121,8 @@ function load() {
           sessions: Array.isArray(d.sessions) ? d.sessions : [],
           payments: Array.isArray(d.payments) ? d.payments : []
         };
-        if (d.mode === 'teacher' || d.mode === 'student' || d.mode === 'ask') state.mode = d.mode;
-        if (d.student && typeof d.student === 'object') state.student = d.student;
+        if (d.mode === 'teacher' || d.mode === 'student') state.mode = d.mode;
+        if (d.sstate && typeof d.sstate === 'object') state.sstate = d.sstate;
         if (d.studentAt) state.studentAt = d.studentAt;
         if (d.tomb && typeof d.tomb === 'object') {
           TABLES.forEach(function (t) {
@@ -159,7 +163,7 @@ function writeStore() {
       payments: state.db.payments,
       tomb: state.tomb,
       mode: state.mode,
-      student: state.student,
+      sstate: state.sstate,
       studentAt: state.studentAt
     }));
   } catch (e) {
@@ -279,7 +283,9 @@ function parseHash() {
   if (p[0] === 'session' && p[1]) return { name: 'session', id: p[1] };
   if (p[0] === 'attendance') return { name: 'attendance' };
   if (p[0] === 'payments') return { name: 'payments', id: p[1] || null };
-  return { name: 'groups' };
+  if (p[0] === 'requests') return { name: 'requests' };
+  if (p[0] === 'groups') return { name: 'groups' };
+  return { name: 'home' };
 }
 function nav(hash) {
   if (location.hash === hash) draw();
@@ -288,34 +294,40 @@ function nav(hash) {
 
 var lastSheetKey = '';
 function draw() {
+  var v = parseHash();
+  var side = v.name === 'home' ? 'student' : 'teacher';
+
   if (!state.auth) {
-    document.getElementById('app').innerHTML = viewAuth();
+    document.getElementById('app').innerHTML = side === 'teacher' ? viewAuth() : viewStudentAuth();
     if (lastSheetKey !== '') {
       document.getElementById('sheet').innerHTML = '';
       lastSheetKey = '';
     }
     return;
   }
-  if (state.mode === 'student') {
-    document.getElementById('app').innerHTML = viewStudentHome();
-    renderSheet();
-    return;
-  }
-  if (state.mode === 'ask') {
-    document.getElementById('app').innerHTML = viewAsk();
-    renderSheet();
-    return;
-  }
-  var v = parseHash();
-  var html;
-  if (v.name === 'group') html = viewGroup(v.id);
-  else if (v.name === 'student') html = viewStudent(v.id);
-  else if (v.name === 'session') html = viewSession(v.id);
-  else if (v.name === 'attendance') html = viewAttendance();
-  else if (v.name === 'payments') html = v.id ? viewGroupPayments(v.id) : viewPayments();
-  else html = viewGroups();
 
-  document.getElementById('app').innerHTML = html + tabbar(v.name);
+  if (state.mode === 'student') {
+    document.getElementById('app').innerHTML = viewStudentSide();
+    renderSheet();
+    return;
+  }
+
+  if (state.mode === 'teacher') {
+    if (side === 'student') { nav('#/groups'); return; }
+    var html;
+    if (v.name === 'group') html = viewGroup(v.id);
+    else if (v.name === 'student') html = viewStudent(v.id);
+    else if (v.name === 'session') html = viewSession(v.id);
+    else if (v.name === 'attendance') html = viewAttendance();
+    else if (v.name === 'payments') html = v.id ? viewGroupPayments(v.id) : viewPayments();
+    else if (v.name === 'requests') html = viewRequests();
+    else html = viewGroups();
+    document.getElementById('app').innerHTML = html + tabbar(v.name);
+    renderSheet();
+    return;
+  }
+
+  document.getElementById('app').innerHTML = '<div class="topbar"><div class="grow"><h1>لحظة…</h1></div></div>';
   renderSheet();
 }
 
@@ -366,10 +378,13 @@ function tabbar(viewName) {
   var active = 'groups';
   if (viewName === 'attendance') active = 'attendance';
   if (viewName === 'payments') active = 'payments';
+  if (viewName === 'requests') active = 'requests';
 
+  var pend = (state.reqs || []).length;
   var items = [
     { key: 'groups', label: 'المجموعات', icon: I.users, hash: '#/groups' },
-    { key: 'attendance', label: 'الحضور', icon: I.check, hash: '#/attendance' },
+    { key: 'requests', label: pend ? 'طلبات ' + numText(pend) : 'الطلبات', icon: I.check, hash: '#/requests' },
+    { key: 'attendance', label: 'الحضور', icon: I.cal, hash: '#/attendance' },
     { key: 'payments', label: 'المدفوعات', icon: I.wallet, hash: '#/payments' }
   ];
   var html = '<div class="tabbar">';
@@ -425,10 +440,14 @@ function viewGroups() {
   html += '<div class="section-title">المجموعات <span>' + numText(gs.length) + '</span></div>';
   html += gs.map(function (g) {
     var n = studentsOf(g.id).length;
+    var cap = Number(g.capacity) || 0;
+    var full = cap > 0 && n >= cap;
     return '<button class="row-card" data-act="nav" data-hash="#/group/' + g.id + '">' +
       '<div class="avatar">' + esc(initial(g.name)) + '</div>' +
       '<div class="row-main"><div class="row-title">' + esc(g.name) + '</div>' +
-      '<div class="row-sub">' + numText(n) + ' طالب · ' + money(g.fee) + ' في الشهر</div></div>' +
+      '<div class="row-sub">' + numText(n) + ' من ' + numText(cap) + ' · ' + money(g.fee) + ' في الشهر' +
+      (g.grade ? ' · ' + esc(g.grade) : '') + '</div></div>' +
+      (full ? '<span class="pill bad">ممتلئ</span>' : '') +
       '<span class="chev">' + I.chevL + '</span></button>';
   }).join('');
 
@@ -443,8 +462,9 @@ function viewGroup(id) {
   var paid = groupPay(id, state.month);
   var todays = sessionOn(id, today());
 
-  var html = topbar(g.name, numText(list.length) + ' طالب · ' + money(g.fee) + ' في الشهر',
-    '#/groups', 'sheet-group', I.more, ' data-id="' + g.id + '"');
+  var cap = Number(g.capacity) || 0;
+  var sub = numText(list.length) + ' من ' + numText(cap) + ' · ' + money(g.fee) + ' في الشهر' + (g.grade ? ' · ' + g.grade : '');
+  var html = topbar(g.name, sub, '#/groups', 'sheet-group', I.more, ' data-id="' + g.id + '"');
 
   html += '<div class="actions">' +
     '<button class="action-card primary" data-act="start-session" data-id="' + g.id + '">' +
@@ -489,7 +509,7 @@ function viewStudent(id) {
     '<div style="display:flex;align-items:center;gap:12px">' +
     '<div class="avatar" style="width:54px;height:54px;font-size:22px;border-radius:17px">' + esc(initial(s.name)) + '</div>' +
     '<div class="grow"><div class="row-title" style="font-size:17px">' + esc(s.name) + '</div>' +
-    '<div class="row-sub">' + (s.phone ? esc(s.phone) : 'من غير رقم تليفون') + '</div></div>' +
+    '<div class="row-sub">' + (s.phone ? esc(s.phone) : 'من غير رقم تليفون') + (s.grade ? ' · ' + esc(s.grade) : '') + '</div></div>' +
     (s.phone ? '<a class="icon-btn" href="tel:' + esc(s.phone) + '">' + I.phone + '</a>' : '') +
     '</div>' +
     '<div class="stat-grid">' +
@@ -498,20 +518,14 @@ function viewStudent(id) {
     '<div><b>' + numText(pct) + '%</b><span>نسبة الحضور</span></div>' +
     '</div></div>';
 
-  if (s.joinedAt) {
-    html += '<div class="section-title">حساب الطالب</div>' +
-      '<div class="card" style="padding:14px 16px;display:flex;align-items:center;gap:10px">' +
+  html += '<div class="section-title">حساب الطالب</div>';
+  if (s.joinedAt || s.studentUserId) {
+    html += '<div class="card" style="padding:14px 16px;display:flex;align-items:center;gap:10px">' +
       '<span class="pill ok">دخل التطبيق</span>' +
-      '<div class="row-sub" style="margin:0">' + fmtDate(String(s.joinedAt).slice(0, 10)) + '</div></div>';
+      '<div class="row-sub" style="margin:0">' + fmtDate(String(s.joinedAt || '').slice(0, 10)) + '</div></div>';
   } else {
-    ensureInvite(s);
-    html += '<div class="section-title">كود دخول الطالب <span>ابعتهوله</span></div>' +
-      '<div class="card" style="padding:14px 16px">' +
-      '<div class="codeval" style="margin:0 0 6px">' + esc(prettyInvite(s.inviteCode)) + '</div>' +
-      '<div class="hint" style="margin:0 0 12px">الطالب يفتح نفس لينك الموقع ويعمل حساب، وبعدها يكتب الكود ده، فيظهر عندك إنه دخل.</div>' +
-      '<button class="btn primary block" data-act="copy-invite" data-id="' + s.id + '">' + I.download + 'انسخ اللينك والكود</button>' +
-      '<button class="btn ghost block mt" data-act="share-invite" data-id="' + s.id + '">ابعته على واتساب</button>' +
-      '</div>';
+    html += '<div class="card" style="padding:14px 16px">' +
+      '<div class="row-sub" style="margin:0;white-space:normal">الطالب لسه مسجلش. لما يعمل حساب بجوجل ويبعت طلب انضمام، هيظهر هنا "دخل التطبيق".</div></div>';
   }
 
   var sess = state.db.sessions.filter(function (x) { return x.records && x.records[s.id]; })
@@ -539,6 +553,33 @@ function viewStudent(id) {
     }).join('');
   }
 
+  return html;
+}
+
+function viewRequests() {
+  var list = state.reqs || [];
+  var html = topbar('طلبات الانضمام', list.length ? numText(list.length) + ' طلب مستني' : '', null, 'req-refresh', I.upload);
+
+  if (!list.length) {
+    html += emptyBox(I.check, 'مفيش طلبات جديدة',
+      'لما طالب يبعت طلب انضمام لمجموعة، هيظهر هنا وتقدر تقبله أو ترفضه.',
+      'req-refresh', 'تحديث');
+    return html;
+  }
+
+  html += '<div class="section-title">مستني موافقتك <span>' + numText(list.length) + '</span></div>';
+  html += list.map(function (r) {
+    return '<div class="card" style="padding:16px;margin-bottom:10px">' +
+      '<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">' +
+      '<div class="grow"><div class="row-title">' + esc(r.name || 'طالب') + '</div>' +
+      '<div class="row-sub">' + esc(r.group || '') + (r.grade ? ' · ' + esc(r.grade) : '') + '</div>' +
+      '<div class="row-sub" dir="ltr" style="text-align:right">' + esc(r.phone || '') + '</div></div>' +
+      '<div class="row-sub" style="margin:0">' + fmtDate(String(r.created_at || '').slice(0, 10)) + '</div></div>' +
+      '<div style="display:flex;gap:8px;margin-top:12px">' +
+      '<button class="btn primary grow" data-act="req-accept" data-id="' + r.id + '">قبول</button>' +
+      '<button class="btn ghost grow" data-act="req-decline" data-id="' + r.id + '">رفض</button>' +
+      '</div></div>';
+  }).join('');
   return html;
 }
 
@@ -701,8 +742,11 @@ function sheetGroup(sh) {
   var g = sh.id ? group(sh.id) : null;
   var body = '<label class="field"><span>اسم المجموعة</span>' +
     '<input id="f-name" type="text" placeholder="مثال: الصف الثالث الثانوي - السبت" value="' + (g ? esc(g.name) : '') + '"></label>' +
+    '<label class="field"><span>المرحلة الدراسية</span><select id="f-grade">' + gradeOptions(g ? g.grade : '') + '</select></label>' +
     '<label class="field"><span>الاشتراك الشهري للطالب (ج.م)</span>' +
     '<input id="f-fee" type="text" inputmode="decimal" placeholder="200" value="' + (g ? esc(g.fee) : '') + '"></label>' +
+    '<label class="field"><span>عدد الأماكن</span>' +
+    '<input id="f-capacity" type="text" inputmode="numeric" placeholder="20" value="' + (g ? esc(g.capacity) : '20') + '"></label>' +
     '<button class="btn primary block" data-act="save-group">حفظ</button>' +
     (g ? '<button class="btn danger block mt" data-act="ask-delete-group" data-id="' + g.id + '">حذف المجموعة</button>' : '');
   return sheetWrap(g ? 'تعديل المجموعة' : 'مجموعة جديدة', body);
@@ -774,30 +818,18 @@ function sheetSettings() {
 
 // ===== واجهة الطالب =====
 
-function genInvite() {
-  var abc = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  var buf = new Uint32Array(10);
-  var i, out = '';
-  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(buf);
-  else for (i = 0; i < 10; i++) buf[i] = Math.floor(Math.random() * 4294967295);
-  for (i = 0; i < 10; i++) out += abc.charAt(buf[i] % abc.length);
-  return out;
-}
+var GRADES = [
+  'الأول الابتدائي', 'الثاني الابتدائي', 'الثالث الابتدائي', 'الرابع الابتدائي', 'الخامس الابتدائي', 'السادس الابتدائي',
+  'الأول الإعدادي', 'الثاني الإعدادي', 'الثالث الإعدادي',
+  'الأول الثانوي', 'الثاني الثانوي', 'الثالث الثانوي'
+];
 
-function prettyInvite(c) {
-  return String(c || '').replace(/(.{5})(?=.)/g, '$1-');
-}
-
-function ensureInvite(s) {
-  if (!s || s.inviteCode || s.joinedAt) return;
-  s.inviteCode = genInvite();
-  persist();
-}
-
-function inviteText(s) {
-  return 'أهلاً ' + s.name + '،\n' +
-    'افتح اللينك ده واعمل حساب: ' + appRedirect() + '\n' +
-    'وبعدها اكتب الكود: ' + prettyInvite(s.inviteCode);
+function gradeOptions(sel) {
+  var html = '<option value="">اختار مرحلتك</option>';
+  GRADES.forEach(function (g) {
+    html += '<option value="' + esc(g) + '"' + (g === sel ? ' selected' : '') + '>' + esc(g) + '</option>';
+  });
+  return html;
 }
 
 function copyText(t, okMsg) {
@@ -806,18 +838,6 @@ function copyText(t, okMsg) {
   } else {
     toast(t);
   }
-}
-
-function copyInvite(id) {
-  var s = student(id);
-  if (!s || !s.inviteCode) return;
-  copyText(inviteText(s), 'تم نسخ اللينك والكود');
-}
-
-function shareInvite(id) {
-  var s = student(id);
-  if (!s || !s.inviteCode) return;
-  location.href = 'https://wa.me/?text=' + encodeURIComponent(inviteText(s));
 }
 
 function studentBarHTML() {
@@ -838,49 +858,125 @@ function studentSyncLine() {
   return 'آخر تحديث ' + timeAgo(state.studentAt);
 }
 
-function viewAsk() {
-  var mail = (state.auth && state.auth.email) || '';
-  var html = '<div class="topbar"><div class="grow"><h1>دفتر المدرس</h1>' +
-    '<div class="sub" dir="ltr">' + esc(mail) + '</div></div></div>';
-  html += '<div class="hero auth-hero"><div class="auth-title">انت مين؟</div>' +
-    '<div class="auth-sub">اختار مرة واحدة، وهنفتكرها بعد كده.</div></div>';
-  html += '<button class="row-card" data-act="mode-teacher" style="display:block;padding:16px;margin-bottom:10px">' +
-    '<div class="row-title">أنا مدرس</div><div class="row-sub">عندي مجموعات وطلاب ومدفوعات</div></button>';
-  html += '<button class="row-card" data-act="mode-student" style="display:block;padding:16px">' +
-    '<div class="row-title">أنا طالب</div><div class="row-sub">معايا كود من المدرس</div></button>';
-  html += '<button class="btn ghost block" data-act="ask-signout" style="margin-top:16px">تسجيل الخروج</button>';
-  return html;
-}
-
-function viewJoin() {
-  var f = state.joinForm || { code: '', error: '', busy: false };
-  var html = '<div class="topbar"><div class="grow"><h1>انضم لمدرسك</h1>' +
-    '<div class="sub" dir="ltr">' + esc((state.auth && state.auth.email) || '') + '</div></div>' +
-    '<button class="icon-btn" data-act="sheet-student-account">' + I.more + '</button></div>';
-  html += '<div class="hero auth-hero"><div class="auth-title">اكتب الكود اللي أخدته من مدرسك</div>' +
-    '<div class="auth-sub">الكود ده خاص بيك انت لوحدك. لما تكتبه هتشوف حضورك ومدفوعاتك.</div></div>';
-  html += '<label class="field"><span>كود الدعوة</span>' +
-    '<input id="f-joincode" type="text" dir="ltr" placeholder="ABCDE-FGHJK" autocapitalize="characters" autocomplete="off" spellcheck="false" value="' + esc(f.code || '') + '"></label>';
+function viewStudentAuth() {
+  var f = state.authForm;
+  var html = '<div class="topbar"><div class="grow"><h1>حساب الطالب</h1>' +
+    '<div class="sub">سجّل بجوجل، اختار مجموعتك، والمدرس يوافق</div></div></div>';
+  html += '<div class="hero auth-hero"><div class="auth-title">ادخل بجوجل</div>' +
+    '<div class="auth-sub">بعد ما تدخل هنسألك على رقم تليفونك ومرحلتك، وبعدها تشوف المجموعات المتاحة في مرحلتك وتطلب تنضم.</div></div>';
   if (f.error) html += '<div class="note">' + esc(f.error) + '</div>';
-  html += '<button class="btn primary block" data-act="join-submit">' + (f.busy ? 'بنحاول...' : 'انضم') + '</button>';
-  html += '<div class="hint" style="margin-top:12px">لو مش معاك كود، اطلبه من مدرسك.</div>';
+  if (f.notice) html += '<div class="note ok">' + esc(f.notice) + '</div>';
+  html += '<button class="btn primary block google-btn" data-act="student-google"><span class="gicon">G</span>الدخول بجوجل</button>';
+  html += '<div class="hint" style="margin-top:10px">لو أول مرة، جوجل بيعمل الحساب على طول بنفس الإيميل.</div>';
+  html += '<button class="btn ghost block mt" data-act="nav" data-hash="#/groups">دخول المدرس</button>';
   return html;
 }
 
-function viewStudentHome() {
-  var d = state.student;
-  if (!d || !d.student) return viewJoin();
-  var att = d.attendance || [];
+function viewStudentSide() {
+  var st = state.sstate;
+  if (!st) {
+    return '<div class="topbar"><div class="grow"><h1>حساب الطالب</h1></div></div>' +
+      '<div class="card" style="padding:22px;text-align:center;color:#6B7C79;font-size:14px">بيحمّل بياناتك...</div>';
+  }
+  if (st.serverError) {
+    return '<div class="topbar"><div class="grow"><h1>حساب الطالب</h1></div></div>' +
+      '<div class="note">السيرفر لسه مش متظبط للجزء ده. كلّم المدرس يشغّل ملف SQL الجديد، وبعدها اضغط تحديث.</div>' +
+      '<button class="btn primary block" data-act="student-refresh">تحديث</button>';
+  }
+  if (!st.profile || state.editing) return viewStudentSetup();
+  if (st.member) return viewStudentHome(st.member);
+  return viewStudentGroups();
+}
+
+function viewStudentSetup() {
+  var f = state.studentForm;
+  var html = '<div class="topbar"><div class="grow"><h1>بياناتك</h1>' +
+    '<div class="sub">خطوتين صغيرين ونعرضلك مجموعات مرحلتك</div></div>' +
+    '<button class="icon-btn" data-act="sheet-student-account">' + I.more + '</button></div>';
+  html += '<label class="field"><span>اسمك</span>' +
+    '<input id="f-sname" type="text" placeholder="اسمك زي ما المدرس يعرفه" value="' + esc(f.name || '') + '"></label>';
+  html += '<label class="field"><span>رقم التليفون</span>' +
+    '<input id="f-sphone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="' + esc(f.phone || '') + '"></label>';
+  html += '<label class="field"><span>مرحلتك الدراسية</span><select id="f-sgrade">' + gradeOptions(f.grade) + '</select></label>';
+  if (f.error) html += '<div class="note">' + esc(f.error) + '</div>';
+  html += '<button class="btn primary block" data-act="student-save-profile">' + (f.busy ? 'لحظة...' : 'كمّل') + '</button>';
+  if (state.editing) {
+    html += '<button class="btn ghost block mt" data-act="student-cancel-edit">رجوع</button>';
+  } else {
+    html += '<button class="btn ghost block mt" data-act="ask-signout">تسجيل الخروج</button>';
+  }
+  return html;
+}
+
+function viewStudentGroups() {
+  var st = state.sstate || {};
+  var req = st.request;
+  if (req && req.status === 'pending') return viewStudentPending(req);
+
+  var list = state.sgroups || [];
+  var grade = (st.profile && st.profile.grade) || '';
+  var html = '<div class="topbar"><div class="grow"><h1>المجموعات</h1><div class="sub">' + esc(grade) + '</div></div>' +
+    '<button class="icon-btn" data-act="student-refresh">' + I.upload + '</button>' +
+    '<button class="icon-btn" data-act="sheet-student-account">' + I.more + '</button></div>';
+  html += studentBarHTML();
+
+  if (req && req.status === 'declined') {
+    html += '<div class="note">طلبك في ' + esc(req.group || 'المجموعة') + ' اترفض. تقدر تختار مجموعة تانية من اللي تحت.</div>';
+  }
+
+  if (!list.length) {
+    html += emptyBox(I.users, 'مفيش مجموعات لمرحلتك',
+      'لسه مفيش مجموعة مفتوحة في ' + esc(grade) + '. جرّب تحديث بعد شوية، أو كلّم مدرسك.',
+      'student-refresh', 'تحديث');
+    return html;
+  }
+
+  html += '<div class="section-title">المتاح في ' + esc(grade) + ' <span>' + numText(list.length) + '</span></div>';
+  html += list.map(function (g) {
+    var free = Number(g.capacity || 0) - Number(g.taken || 0);
+    var full = free <= 0;
+    return '<div class="card" style="padding:16px;margin-bottom:10px">' +
+      '<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">' +
+      '<div class="grow"><div class="row-title">' + esc(g.name) + '</div>' +
+      '<div class="row-sub">' + (g.teacher ? esc(g.teacher) + ' · ' : '') + money(g.fee) + ' في الشهر</div></div>' +
+      '<span class="pill ' + (full ? 'bad' : 'ok') + '">' + (full ? 'ممتلئ' : 'فاضل ' + numText(free)) + '</span></div>' +
+      (full
+        ? '<div class="hint" style="margin-top:10px">المجموعة دي مليانة. اختار مجموعة تانية.</div>'
+        : '<button class="btn primary block mt" data-act="student-join" data-id="' + g.id + '">انضمام</button>') +
+      '</div>';
+  }).join('');
+  return html;
+}
+
+function viewStudentPending(req) {
+  var html = '<div class="topbar"><div class="grow"><h1>طلبك</h1><div class="sub">قيد المراجعة</div></div>' +
+    '<button class="icon-btn" data-act="student-refresh">' + I.upload + '</button>' +
+    '<button class="icon-btn" data-act="sheet-student-account">' + I.more + '</button></div>';
+  html += studentBarHTML();
+  html += '<div class="hero auth-hero"><div class="auth-title">طلبك قيد المراجعة</div>' +
+    '<div class="auth-sub">طلبك وصل للمدرس، وهو هيراجعه ويوافق أو يرفض. أول ما يوافق هتلاقي هنا حضورك ومدفوعاتك.</div></div>';
+  html += '<div class="card" style="padding:16px;display:flex;align-items:center;justify-content:space-between;gap:10px">' +
+    '<div><div class="row-title">' + esc(req.group || '') + '</div>' +
+    '<div class="row-sub">' + fmtDate(String(req.created_at || '').slice(0, 10)) + '</div></div>' +
+    '<span class="pill warn">قيد المراجعة</span></div>';
+  html += '<div class="hint" style="margin-top:12px">مش محتاج تعمل حاجة. دوس تحديث بعد شوية، أو استنى لحد ما المدرس يوافق.</div>';
+  return html;
+}
+
+function viewStudentHome(m) {
+  var st = m.student || {};
+  var g = m.group || {};
+  var att = m.attendance || [];
   var present = 0, absent = 0;
   att.forEach(function (x) { if (x.status === 'absent') absent++; else present++; });
   var pct = (present + absent) ? Math.round(present * 100 / (present + absent)) : 0;
   var month = state.month;
   var paid = null;
-  (d.payments || []).forEach(function (p) { if (p.month === month) paid = p; });
-  var fee = Number(d.group && d.group.fee) || 0;
+  (m.payments || []).forEach(function (p) { if (p.month === month) paid = p; });
+  var fee = Number(g.fee) || 0;
 
-  var html = '<div class="topbar"><div class="grow"><h1>' + esc(d.student.name) + '</h1>' +
-    '<div class="sub">' + esc((d.group && d.group.name) || '') + '</div></div>' +
+  var html = '<div class="topbar"><div class="grow"><h1>' + esc(st.name || '') + '</h1>' +
+    '<div class="sub">' + esc(g.name || '') + '</div></div>' +
     '<button class="icon-btn" data-act="sheet-student-account">' + I.more + '</button></div>';
 
   html += studentBarHTML();
@@ -915,74 +1011,91 @@ function viewStudentHome() {
   return html;
 }
 
-function submitJoin() {
-  var el = document.getElementById('f-joincode');
-  var code = String((el && el.value) || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
-  if (code.length < 6) { state.joinForm = { code: code, error: 'الكود قصير، راجعه من المدرس', busy: false }; draw(); return; }
-  if (!online()) { state.joinForm = { code: code, error: 'محتاج نت مرة واحدة علشان تنضم', busy: false }; draw(); return; }
+function sheetStudentAccount() {
+  var st = state.sstate || {};
+  var pr = st.profile || {};
+  var body = '<div class="codebox"><div class="row-sub">الحساب</div>' +
+    '<div class="account-mail" dir="ltr">' + esc((state.auth && state.auth.email) || '') + '</div></div>';
+  if (pr.phone || pr.grade) {
+    body += '<div class="mini" style="margin-bottom:12px">' +
+      miniBlock(esc(pr.grade || '—'), 'المرحلة') +
+      miniBlock('<span dir="ltr">' + esc(pr.phone || '—') + '</span>', 'التليفون') + '</div>';
+  }
+  body += '<div class="row-sub" style="margin:4px 0 10px;white-space:normal">' + studentSyncLine() + '</div>';
+  body += '<button class="btn primary block" data-act="student-refresh">' + I.upload + 'تحديث البيانات</button>';
+  if (pr.phone) body += '<button class="btn ghost block mt" data-act="student-edit-profile">تعديل بياناتي</button>';
+  body += '<button class="btn ghost block mt" data-act="ask-signout">تسجيل الخروج</button>';
+  return sheetWrap('الحساب', body);
+}
 
-  state.joinForm = { code: code, error: '', busy: true };
+function studentNameFromGoogle() {
+  try {
+    var c = jwtClaims((state.auth && state.auth.access_token) || '');
+    var m = c.user_metadata || {};
+    return String(m.name || m.full_name || '').trim();
+  } catch (e) { return ''; }
+}
+
+function fillStudentForm(force) {
+  var pr = (state.sstate && state.sstate.profile) || null;
+  if (pr && !force) {
+    state.studentForm = { name: pr.name || '', phone: pr.phone || '', grade: pr.grade || '', error: '', busy: false };
+    return;
+  }
+  if (!state.studentForm || force) {
+    state.studentForm = { name: (pr && pr.name) || studentNameFromGoogle(), phone: (pr && pr.phone) || '', grade: (pr && pr.grade) || '', error: '', busy: false };
+  }
+}
+
+function submitProfile() {
+  var name = String((document.getElementById('f-sname') || {}).value || '').trim();
+  var phone = String((document.getElementById('f-sphone') || {}).value || '').trim();
+  var grade = String((document.getElementById('f-sgrade') || {}).value || '').trim();
+  if (!name) { state.studentForm = { name: name, phone: phone, grade: grade, error: 'اكتب اسمك', busy: false }; draw(); return; }
+  if (phone.replace(/\D/g, '').length < 8) { state.studentForm = { name: name, phone: phone, grade: grade, error: 'اكتب رقم تليفون صحيح', busy: false }; draw(); return; }
+  if (!grade) { state.studentForm = { name: name, phone: phone, grade: grade, error: 'اختار مرحلتك الدراسية', busy: false }; draw(); return; }
+  if (!online()) { state.studentForm = { name: name, phone: phone, grade: grade, error: 'محتاج نت مرة واحدة', busy: false }; draw(); return; }
+
+  state.studentForm = { name: name, phone: phone, grade: grade, error: '', busy: true };
   draw();
 
-  rpc('join_with_code', { p_code: code }).then(function (res) {
-    if (!res || !res.ok) {
-      var msg = (res && res.error === 'taken')
-        ? 'الكود ده مستخدم على حساب تاني. اطلب من المدرس كود جديد.'
-        : 'الكود غلط، راجعه من المدرس.';
-      state.joinForm = { code: code, error: msg, busy: false };
-      draw();
-      return;
-    }
-    state.joinForm = { code: '', error: '', busy: false };
-    state.mode = 'student';
-    writeStore();
-    return syncStudent().then(function () {
-      draw();
-      toast('تم · أهلاً ' + ((res && res.name) || ''));
-    });
+  rpc('student_profile_save', { p_name: name, p_phone: phone, p_grade: grade }).then(function (res) {
+    if (!res || !res.ok) throw new Error('save');
+    state.editing = false;
+    state.studentForm = { name: name, phone: phone, grade: grade, error: '', busy: false };
+    return refreshStudent();
+  }).then(function () {
+    toast('تم · اختار مجموعتك');
   }).catch(function (err) {
-    state.joinForm = { code: code, error: serverErrorText(err), busy: false };
+    state.studentForm = { name: name, phone: phone, grade: grade, error: serverErrorText(err), busy: false };
     draw();
   });
 }
 
-function sheetStudentAccount() {
-  var body = '<div class="codebox"><div class="row-sub">الحساب</div>' +
-    '<div class="account-mail" dir="ltr">' + esc((state.auth && state.auth.email) || '') + '</div></div>' +
-    '<div class="row-sub" style="margin:4px 0 10px;white-space:normal">' + studentSyncLine() + '</div>' +
-    '<button class="btn primary block" data-act="student-refresh">' + I.upload + 'تحديث البيانات</button>' +
-    '<button class="btn ghost block mt" data-act="ask-signout">تسجيل الخروج</button>';
-  return sheetWrap('الحساب', body);
-}
-
-function detectMode() {
-  if (!state.auth || !online()) return Promise.resolve();
-  return rpc('student_home', {}).then(function (data) {
-    if (data && data.student) {
-      var changed = state.mode !== 'student';
-      state.mode = 'student';
-      state.student = data;
-      state.studentAt = Date.now();
-      writeStore();
-      if (changed) draw();
+function submitRequest(gid) {
+  if (!online()) { toast('محتاج نت علشان تبعت الطلب'); return; }
+  var g = (state.sgroups || []).filter(function (x) { return x.id === gid; })[0];
+  if (g && Number(g.taken) >= Number(g.capacity)) { toast('المجموعة دي مليانة'); refreshStudent(); return; }
+  toast('بنبعت طلبك...');
+  rpc('student_request', { p_group_id: gid }).then(function (res) {
+    if (!res || !res.ok) {
+      var e = (res && res.error) || '';
+      var msg = e === 'full' ? 'المجموعة امتلت قبل ما تبعت، اختار مجموعة تانية'
+        : e === 'pending' ? 'عندك طلب مستني بالفعل'
+          : e === 'member' ? 'انت مسجل في مجموعة بالفعل'
+            : 'مش قادر أبعت الطلب، جرب تاني';
+      toast(msg);
+      refreshStudent();
       return;
     }
-    var hasRows = state.db.groups.length || state.db.students.length || state.db.sessions.length || state.db.payments.length;
-    if (hasRows) {
-      if (state.mode !== 'teacher') { state.mode = 'teacher'; state.student = null; writeStore(); draw(); }
-      return;
-    }
-    if (!state.mode) { state.mode = 'ask'; writeStore(); draw(); }
-  }).catch(function () {
-    var rows = state.db.groups.length || state.db.students.length || state.db.sessions.length || state.db.payments.length;
-    if (!state.mode && !rows && online()) { state.mode = 'ask'; writeStore(); draw(); }
-  });
+    return refreshStudent().then(function () { toast('تم · طلبك وصل للمدرس'); });
+  }).catch(function (err) { toast(serverErrorText(err)); });
 }
 
-function syncStudent() {
+function refreshStudent() {
   if (!state.auth) return Promise.resolve();
   if (!online()) {
-    state.sync = { state: 'offline', at: state.sync.at, msg: '' };
+    state.sync = { state: 'offline', at: state.studentAt, msg: '' };
     updateSyncBar();
     return Promise.resolve();
   }
@@ -990,18 +1103,92 @@ function syncStudent() {
   syncing = true;
   state.sync = { state: 'busy', at: state.sync.at, msg: '' };
   updateSyncBar();
-  return rpc('student_home', {}).then(function (data) {
-    if (data && data.student) {
-      state.student = data;
-      state.studentAt = Date.now();
-      writeStore();
+
+  return rpc('student_state', {}).then(function (data) {
+    state.sstate = data || {};
+    state.studentAt = Date.now();
+    var st = state.sstate;
+    if (st.profile && !st.member) {
+      return rpc('student_groups', {}).then(function (gs) { state.sgroups = gs || []; });
     }
+    state.sgroups = [];
+  }).then(function () {
     state.sync = { state: 'ok', at: Date.now(), msg: '' };
   }).catch(function (err) {
     state.sync = { state: 'error', at: state.sync.at, msg: serverErrorText(err) };
+    var m = String((err && err.message) || '');
+    if (m.indexOf('Could not find the function') >= 0 || m.indexOf('does not exist') >= 0) {
+      state.sstate = { profile: null, member: null, request: null, serverError: true };
+    }
   }).then(function () {
     syncing = false;
     updateSyncBar();
+    draw();
+  });
+}
+
+function refreshRequests() {
+  if (!state.auth || !online()) return Promise.resolve();
+  return rpc('teacher_requests', {}).then(function (list) {
+    state.reqs = list || [];
+    state.reqsAt = Date.now();
+  }).catch(function () { });
+}
+
+function decideRequest(id, accept) {
+  if (!online()) { toast('محتاج نت'); return; }
+  rpc('teacher_decide', { p_request_id: id, p_accept: !!accept }).then(function (res) {
+    if (!res || !res.ok) {
+      var e = (res && res.error) || '';
+      toast(e === 'full' ? 'المجموعة اتملت، مش هينفع تقبله' : 'مش قادر أنفّذ الطلب، جرب تاني');
+      return refreshRequests().then(draw);
+    }
+    state.reqs = (state.reqs || []).filter(function (r) { return r.id !== id; });
+    toast(accept ? 'تم القبول · الطالب بقى في المجموعة' : 'تم الرفض');
+    if (accept) return pullAll().then(function () { draw(); });
+    draw();
+  }).catch(function (err) { toast(serverErrorText(err)); });
+}
+
+function detectMode() {
+  if (!state.auth || !online()) return Promise.resolve();
+  var v = parseHash();
+  var side = v.name === 'home' ? 'student' : 'teacher';
+
+  return rpc('student_state', {}).then(function (data) {
+    var st = data || {};
+    if (st.member || st.request || st.profile) {
+      state.mode = 'student';
+      state.sstate = st;
+      state.studentAt = Date.now();
+      fillStudentForm();
+      writeStore();
+      draw();
+      if (st.profile && !st.member) {
+        return rpc('student_groups', {}).then(function (gs) { state.sgroups = gs || []; draw(); });
+      }
+      return;
+    }
+    return rpc('teacher_me', {}).then(function (t) {
+      if ((t && t.teacher) || side === 'teacher') {
+        state.mode = 'teacher';
+        writeStore();
+        draw();
+        return refreshRequests().then(draw);
+      }
+      state.mode = 'student';
+      state.sstate = st;
+      state.studentAt = Date.now();
+      fillStudentForm();
+      writeStore();
+      draw();
+    });
+  }).catch(function (err) {
+    var m = String((err && err.message) || '');
+    var missing = m.indexOf('Could not find the function') >= 0 || m.indexOf('does not exist') >= 0;
+    if (side === 'teacher') { state.mode = 'teacher'; draw(); return; }
+    state.mode = 'student';
+    state.sstate = { profile: null, member: null, request: null, serverError: missing };
     draw();
   });
 }
@@ -1042,6 +1229,7 @@ function viewAuth() {
     '<div class="hint" style="margin-top:8px">لو أول مرة، جوجل بيعمل الحساب على طول بنفس الإيميل.</div>';
 
   html += '<div class="hint" style="margin-top:14px">بياناتك بتتحفظ على السيرفر وبتفتح من أي موبايل بنفس الحساب. ولو النت قطع، التطبيق بيكمل شغل عادي ويزامن لوحده لما يرجع.</div>';
+  html += '<button class="btn ghost block mt" data-act="nav" data-hash="#/">لو انت طالب، ارجع لصفحة الطالب</button>';
   return html;
 }
 
@@ -1074,16 +1262,21 @@ function sheetHTML(sh) {
 function saveGroup() {
   var name = (document.getElementById('f-name').value || '').trim();
   var fee = toNumber(document.getElementById('f-fee').value);
+  var gradeEl = document.getElementById('f-grade');
+  var capEl = document.getElementById('f-capacity');
+  var grade = gradeEl ? String(gradeEl.value || '') : '';
+  var capacity = capEl ? Math.max(1, Math.round(toNumber(capEl.value) || 0)) : 20;
   if (!name) { toast('اكتب اسم المجموعة'); return; }
+  if (!grade) { toast('اختار المرحلة الدراسية'); return; }
   var sh = state.sheet;
   if (sh.id) {
     var g = group(sh.id);
-    if (g) { g.name = name; g.fee = fee; }
+    if (g) { g.name = name; g.fee = fee; g.grade = grade; g.capacity = capacity; }
     persist();
     finishSheet(null);
     toast('تم التعديل');
   } else {
-    var ng = { id: uid(), name: name, fee: fee, createdAt: new Date().toISOString() };
+    var ng = { id: uid(), name: name, fee: fee, grade: grade, capacity: capacity, createdAt: new Date().toISOString() };
     state.db.groups.push(ng);
     persist();
     finishSheet('#/group/' + ng.id);
@@ -1104,7 +1297,8 @@ function saveStudent() {
     toast('تم التعديل');
   } else {
     if (!sh.groupId || !group(sh.groupId)) { toast('مش لاقي المجموعة'); return; }
-    var ns = { id: uid(), groupId: sh.groupId, name: name, phone: phone, createdAt: new Date().toISOString() };
+    var gg = group(sh.groupId);
+    var ns = { id: uid(), groupId: sh.groupId, name: name, phone: phone, grade: (gg && gg.grade) || '', createdAt: new Date().toISOString() };
     state.db.students.push(ns);
     state.db.sessions.forEach(function (x) {
       if (x.groupId === ns.groupId && x.date === today()) {
@@ -1335,6 +1529,7 @@ document.addEventListener('click', function (e) {
     return;
   }
   if (act === 'sheet-settings') { openSheet({ type: 'settings' }); return; }
+  if (act === 'sheet-student-account') { openSheet({ type: 'student-account' }); return; }
   if (act === 'auth-mode') {
     state.authForm = { mode: el.getAttribute('data-mode'), email: state.authForm.email, error: '', busy: false, notice: '' };
     draw();
@@ -1351,12 +1546,15 @@ document.addEventListener('click', function (e) {
   }
   if (act === 'signout') { signOut(); return; }
   if (act === 'sync-now') { syncNow(); return; }
-  if (act === 'mode-teacher') { state.mode = 'teacher'; writeStore(); draw(); return; }
-  if (act === 'mode-student') { state.mode = 'student'; writeStore(); draw(); return; }
-  if (act === 'join-submit') { submitJoin(); return; }
-  if (act === 'copy-invite') { copyInvite(el.getAttribute('data-id')); return; }
-  if (act === 'share-invite') { shareInvite(el.getAttribute('data-id')); return; }
-  if (act === 'student-refresh') { syncStudent().then(function () { toast('تم التحديث'); }); return; }
+  if (act === 'student-google') { startGoogle(); return; }
+  if (act === 'student-save-profile') { submitProfile(); return; }
+  if (act === 'student-join') { submitRequest(el.getAttribute('data-id')); return; }
+  if (act === 'student-edit-profile') { state.editing = true; fillStudentForm(true); closeSheet(); draw(); return; }
+  if (act === 'student-cancel-edit') { state.editing = false; draw(); return; }
+  if (act === 'student-refresh') { refreshStudent().then(function () { toast('تم التحديث'); }); return; }
+  if (act === 'req-accept') { decideRequest(el.getAttribute('data-id'), true); return; }
+  if (act === 'req-decline') { decideRequest(el.getAttribute('data-id'), false); return; }
+  if (act === 'req-refresh') { refreshRequests().then(function () { draw(); toast('تم التحديث'); }); return; }
 
   if (act === 'save-group') { saveGroup(); return; }
   if (act === 'save-student') { saveStudent(); return; }
@@ -1399,7 +1597,6 @@ function init() {
   state.auth = loadAuth();
   if (state.auth) STORE = STORE_PREFIX + state.auth.user_id;
   load();
-  if (!location.hash) history.replaceState(null, '', '#/groups');
 
   window.addEventListener('hashchange', draw);
   window.addEventListener('popstate', function () {
@@ -1446,7 +1643,7 @@ function init() {
     draw();
   }
   if (back && back.pkce) { finishPkce(back.pkce, back.verifier); return; }
-  if (state.auth) syncNow();
+  if (state.auth) { syncNow(); detectMode(); }
 }
 
 // ===== السيرفر والمزامنة =====
@@ -1606,6 +1803,7 @@ function appRedirect() {
 
 function startGoogle() {
   if (!online()) { setAuthError('محتاج نت علشان تسجل بجوجل', state.authForm.email); return; }
+  try { localStorage.setItem('mudarris.back', location.hash || ''); } catch (e) { }
   var url = SUPABASE_URL + '/auth/v1/authorize?provider=google&redirect_to=' + encodeURIComponent(appRedirect());
   var verifier = randHex(32);
   try { localStorage.setItem(PKCE_KEY, verifier); } catch (e) { }
@@ -1620,9 +1818,19 @@ function startGoogle() {
   }
 }
 
+function oauthBackHash() {
+  var back = '';
+  try {
+    back = localStorage.getItem('mudarris.back') || '';
+    localStorage.removeItem('mudarris.back');
+  } catch (e) { }
+  return back.indexOf('#/') === 0 ? back : '';
+}
+
 function oauthReturn() {
   var hash = location.hash || '';
   var search = location.search || '';
+  var backHash = oauthBackHash();
   var p = {};
 
   if (hash.indexOf('access_token=') >= 0 || hash.indexOf('error=') >= 0) {
@@ -1630,7 +1838,7 @@ function oauthReturn() {
       var k = part.indexOf('=');
       if (k > 0) p[decodeURIComponent(part.slice(0, k))] = decodeURIComponent(part.slice(k + 1).replace(/\+/g, ' '));
     });
-    history.replaceState(null, '', location.pathname + search + '#/groups');
+    history.replaceState(null, '', location.pathname + search + backHash);
     if (p.error) return { error: p.error_description || p.error };
     if (p.access_token) {
       var claims = jwtClaims(p.access_token);
@@ -1648,7 +1856,7 @@ function oauthReturn() {
 
   var errInQuery = /[?&]error=([^&]+)/.exec(search);
   if (errInQuery) {
-    history.replaceState(null, '', location.pathname + '#/groups');
+    history.replaceState(null, '', location.pathname + backHash);
     return { error: 'الدخول بجوجل مكمّلش. جرب تاني، أو ادخل بالإيميل وكلمة السر.' };
   }
 
@@ -1656,7 +1864,7 @@ function oauthReturn() {
   if (m) {
     var verifier = '';
     try { verifier = localStorage.getItem(PKCE_KEY) || ''; } catch (e) { }
-    history.replaceState(null, '', location.pathname + '#/groups');
+    history.replaceState(null, '', location.pathname + backHash);
     if (!verifier) return { error: 'الدخول بجوجل بدأ من مكان تاني. لو التطبيق مفتوح من الأيقونة على الآيفون، افتحه من المتصفح وجرب تاني، أو ادخل بالإيميل وكلمة السر.' };
     return { pkce: decodeURIComponent(m[1]), verifier: verifier };
   }
@@ -1706,9 +1914,12 @@ function signOut() {
   STORE = STORE_LEGACY;
   resetDb();
   state.mode = '';
-  state.student = null;
+  state.sstate = null;
+  state.sgroups = [];
+  state.reqs = [];
+  state.editing = false;
+  state.studentForm = { name: '', phone: '', grade: '', error: '', busy: false };
   state.studentAt = 0;
-  state.joinForm = { code: '', error: '', busy: false };
   state.sheet = null;
   state.sync = { state: 'idle', at: 0, msg: '' };
   state.authForm = { mode: 'login', email: (a && a.email) || '', error: '', busy: false, notice: 'خرجت من حسابك. بياناتك محفوظة، وتقدر ترجع بنفس الإيميل.' };
@@ -1772,10 +1983,13 @@ function toRow(t, r) {
   if (t === 'groups') {
     row.name = r.name || '';
     row.fee = Number(r.fee) || 0;
+    row.grade = r.grade || '';
+    row.capacity = Number(r.capacity) || 20;
   } else if (t === 'students') {
     row.group_id = r.group_id || r.groupId || null;
     row.name = r.name || '';
     row.phone = r.phone || '';
+    row.grade = r.grade || '';
     row.invite_code = r.invite_code || r.inviteCode || null;
   } else if (t === 'sessions') {
     row.group_id = r.group_id || r.groupId || null;
@@ -1794,10 +2008,10 @@ function toRow(t, r) {
 
 function fromRow(t, row) {
   if (t === 'groups') {
-    return { id: row.id, name: row.name, fee: Number(row.fee) || 0, createdAt: row.created_at, updatedAt: row.updated_at };
+    return { id: row.id, name: row.name, fee: Number(row.fee) || 0, grade: row.grade || '', capacity: Number(row.capacity) || 20, createdAt: row.created_at, updatedAt: row.updated_at };
   }
   if (t === 'students') {
-    return { id: row.id, groupId: row.group_id, name: row.name, phone: row.phone || '', inviteCode: row.invite_code || '', studentUserId: row.student_user_id || '', joinedAt: row.joined_at || null, createdAt: row.created_at, updatedAt: row.updated_at };
+    return { id: row.id, groupId: row.group_id, name: row.name, phone: row.phone || '', grade: row.grade || '', inviteCode: row.invite_code || '', studentUserId: row.student_user_id || '', joinedAt: row.joined_at || null, createdAt: row.created_at, updatedAt: row.updated_at };
   }
   if (t === 'sessions') {
     return { id: row.id, groupId: row.group_id, date: row.date, records: row.records || {}, createdAt: row.created_at, updatedAt: row.updated_at };
@@ -1977,7 +2191,7 @@ function syncNow() {
     updateSyncBar();
     return Promise.resolve();
   }
-  if (state.mode === 'student') return syncStudent();
+  if (state.mode === 'student') return refreshStudent();
   if (!online()) {
     state.sync = { state: 'offline', at: state.sync.at, msg: '' };
     updateSyncBar();
@@ -2003,6 +2217,7 @@ function syncNow() {
     .then(function () {
       syncing = false;
       updateSyncBar();
+      if (state.mode === 'teacher') refreshRequests();
       if (state.sheet && state.sheet.type === 'settings') {
         lastSheetKey = '';
         draw();
