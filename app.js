@@ -913,9 +913,6 @@ function viewStudentAuth() {
     (f.busy ? 'لحظة...' : (login ? 'دخول' : 'إنشاء الحساب')) + '</button>';
   html += '<button class="btn ghost block mt" data-act="student-auth-mode" data-mode="' + (login ? 'signup' : 'login') + '">' +
     (login ? 'معندكش حساب؟ اعمل حساب' : 'عندك حساب؟ سجّل الدخول') + '</button>';
-  html += '<div class="or"><span>أو</span></div>';
-  html += '<button class="btn ghost block google-btn" data-act="student-google"><span class="gicon">G</span>الدخول بجوجل</button>';
-  html += '<div class="hint" style="margin-top:10px">لو حسابك متعمول بجوجل، ادخل بجوجل وهتلاقي بياناتك زي ما هي.</div>';
   return html;
 }
 
@@ -1677,7 +1674,6 @@ document.addEventListener('click', function (e) {
   }
   if (act === 'signout') { signOut(); return; }
   if (act === 'sync-now') { syncNow(); return; }
-  if (act === 'student-google') { startGoogle(); return; }
   if (act === 'student-auth-submit') { submitStudentAuth(); return; }
   if (act === 'student-auth-mode') {
     state.studentAuth = { mode: el.getAttribute('data-mode') || 'signup', error: '', busy: false, notice: '' };
