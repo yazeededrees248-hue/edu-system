@@ -16,6 +16,10 @@ var state = {
   snap: null,
   auth: null,
   authForm: { mode: 'login', email: '', error: '', busy: false, notice: '' },
+  mode: '',
+  student: null,
+  studentAt: 0,
+  joinForm: { code: '', error: '', busy: false },
   month: '',
   sheet: null,
   sync: { state: 'idle', at: 0, msg: '' }
@@ -113,6 +117,9 @@ function load() {
           sessions: Array.isArray(d.sessions) ? d.sessions : [],
           payments: Array.isArray(d.payments) ? d.payments : []
         };
+        if (d.mode === 'teacher' || d.mode === 'student' || d.mode === 'ask') state.mode = d.mode;
+        if (d.student && typeof d.student === 'object') state.student = d.student;
+        if (d.studentAt) state.studentAt = d.studentAt;
         if (d.tomb && typeof d.tomb === 'object') {
           TABLES.forEach(function (t) {
             if (d.tomb[t] && typeof d.tomb[t] === 'object') state.tomb[t] = d.tomb[t];
@@ -150,7 +157,10 @@ function writeStore() {
       students: state.db.students,
       sessions: state.db.sessions,
       payments: state.db.payments,
-      tomb: state.tomb
+      tomb: state.tomb,
+      mode: state.mode,
+      student: state.student,
+      studentAt: state.studentAt
     }));
   } catch (e) {
     toast('مساحة التخزين على الموبايل اتملّت');
@@ -286,6 +296,16 @@ function draw() {
     }
     return;
   }
+  if (state.mode === 'student') {
+    document.getElementById('app').innerHTML = viewStudentHome();
+    renderSheet();
+    return;
+  }
+  if (state.mode === 'ask') {
+    document.getElementById('app').innerHTML = viewAsk();
+    renderSheet();
+    return;
+  }
   var v = parseHash();
   var html;
   if (v.name === 'group') html = viewGroup(v.id);
@@ -296,7 +316,10 @@ function draw() {
   else html = viewGroups();
 
   document.getElementById('app').innerHTML = html + tabbar(v.name);
+  renderSheet();
+}
 
+function renderSheet() {
   var key = state.sheet ? JSON.stringify(state.sheet) : '';
   if (key !== lastSheetKey) {
     document.getElementById('sheet').innerHTML = state.sheet ? sheetHTML(state.sheet) : '';
@@ -474,6 +497,22 @@ function viewStudent(id) {
     '<div><b>' + numText(a.absent) + '</b><span>غاب</span></div>' +
     '<div><b>' + numText(pct) + '%</b><span>نسبة الحضور</span></div>' +
     '</div></div>';
+
+  if (s.joinedAt) {
+    html += '<div class="section-title">حساب الطالب</div>' +
+      '<div class="card" style="padding:14px 16px;display:flex;align-items:center;gap:10px">' +
+      '<span class="pill ok">دخل التطبيق</span>' +
+      '<div class="row-sub" style="margin:0">' + fmtDate(String(s.joinedAt).slice(0, 10)) + '</div></div>';
+  } else {
+    ensureInvite(s);
+    html += '<div class="section-title">كود دخول الطالب <span>ابعتهوله</span></div>' +
+      '<div class="card" style="padding:14px 16px">' +
+      '<div class="codeval" style="margin:0 0 6px">' + esc(prettyInvite(s.inviteCode)) + '</div>' +
+      '<div class="hint" style="margin:0 0 12px">الطالب يفتح نفس لينك الموقع ويعمل حساب، وبعدها يكتب الكود ده، فيظهر عندك إنه دخل.</div>' +
+      '<button class="btn primary block" data-act="copy-invite" data-id="' + s.id + '">' + I.download + 'انسخ اللينك والكود</button>' +
+      '<button class="btn ghost block mt" data-act="share-invite" data-id="' + s.id + '">ابعته على واتساب</button>' +
+      '</div>';
+  }
 
   var sess = state.db.sessions.filter(function (x) { return x.records && x.records[s.id]; })
     .sort(function (x, y) { return x.date < y.date ? 1 : -1; });
@@ -733,6 +772,237 @@ function sheetSettings() {
   return sheetWrap('الإعدادات', body);
 }
 
+// ===== واجهة الطالب =====
+
+function genInvite() {
+  var abc = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  var buf = new Uint32Array(10);
+  var i, out = '';
+  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(buf);
+  else for (i = 0; i < 10; i++) buf[i] = Math.floor(Math.random() * 4294967295);
+  for (i = 0; i < 10; i++) out += abc.charAt(buf[i] % abc.length);
+  return out;
+}
+
+function prettyInvite(c) {
+  return String(c || '').replace(/(.{5})(?=.)/g, '$1-');
+}
+
+function ensureInvite(s) {
+  if (!s || s.inviteCode || s.joinedAt) return;
+  s.inviteCode = genInvite();
+  persist();
+}
+
+function inviteText(s) {
+  return 'أهلاً ' + s.name + '،\n' +
+    'افتح اللينك ده واعمل حساب: ' + appRedirect() + '\n' +
+    'وبعدها اكتب الكود: ' + prettyInvite(s.inviteCode);
+}
+
+function copyText(t, okMsg) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(t).then(function () { toast(okMsg); }, function () { toast(t); });
+  } else {
+    toast(t);
+  }
+}
+
+function copyInvite(id) {
+  var s = student(id);
+  if (!s || !s.inviteCode) return;
+  copyText(inviteText(s), 'تم نسخ اللينك والكود');
+}
+
+function shareInvite(id) {
+  var s = student(id);
+  if (!s || !s.inviteCode) return;
+  location.href = 'https://wa.me/?text=' + encodeURIComponent(inviteText(s));
+}
+
+function studentBarHTML() {
+  var at = state.studentAt;
+  if (!online()) {
+    return '<button class="syncbar" data-act="student-refresh"><span class="dot"></span>من غير إنترنت · آخر تحديث ' + timeAgo(at) + '</button>';
+  }
+  var st = state.sync.state;
+  if (st === 'busy') return '<div class="syncbar"><span class="dot"></span>بيحدّث...</div>';
+  if (st === 'error') return '<button class="syncbar err" data-act="student-refresh"><span class="dot"></span>مش قادر يحدّث · دوس للمحاولة</button>';
+  return '<button class="syncbar ok" data-act="student-refresh"><span class="dot"></span>آخر تحديث ' + timeAgo(at) + '</button>';
+}
+
+function studentSyncLine() {
+  if (!online()) return 'من غير إنترنت · آخر تحديث ' + timeAgo(state.studentAt);
+  if (state.sync.state === 'busy') return 'بيحدّث دلوقتي...';
+  if (state.sync.state === 'error') return 'آخر محاولة فشلت: ' + esc(state.sync.msg);
+  return 'آخر تحديث ' + timeAgo(state.studentAt);
+}
+
+function viewAsk() {
+  var mail = (state.auth && state.auth.email) || '';
+  var html = '<div class="topbar"><div class="grow"><h1>دفتر المدرس</h1>' +
+    '<div class="sub" dir="ltr">' + esc(mail) + '</div></div></div>';
+  html += '<div class="hero auth-hero"><div class="auth-title">انت مين؟</div>' +
+    '<div class="auth-sub">اختار مرة واحدة، وهنفتكرها بعد كده.</div></div>';
+  html += '<button class="row-card" data-act="mode-teacher" style="display:block;padding:16px;margin-bottom:10px">' +
+    '<div class="row-title">أنا مدرس</div><div class="row-sub">عندي مجموعات وطلاب ومدفوعات</div></button>';
+  html += '<button class="row-card" data-act="mode-student" style="display:block;padding:16px">' +
+    '<div class="row-title">أنا طالب</div><div class="row-sub">معايا كود من المدرس</div></button>';
+  html += '<button class="btn ghost block" data-act="ask-signout" style="margin-top:16px">تسجيل الخروج</button>';
+  return html;
+}
+
+function viewJoin() {
+  var f = state.joinForm || { code: '', error: '', busy: false };
+  var html = '<div class="topbar"><div class="grow"><h1>انضم لمدرسك</h1>' +
+    '<div class="sub" dir="ltr">' + esc((state.auth && state.auth.email) || '') + '</div></div>' +
+    '<button class="icon-btn" data-act="sheet-student-account">' + I.more + '</button></div>';
+  html += '<div class="hero auth-hero"><div class="auth-title">اكتب الكود اللي أخدته من مدرسك</div>' +
+    '<div class="auth-sub">الكود ده خاص بيك انت لوحدك. لما تكتبه هتشوف حضورك ومدفوعاتك.</div></div>';
+  html += '<label class="field"><span>كود الدعوة</span>' +
+    '<input id="f-joincode" type="text" dir="ltr" placeholder="ABCDE-FGHJK" autocapitalize="characters" autocomplete="off" spellcheck="false" value="' + esc(f.code || '') + '"></label>';
+  if (f.error) html += '<div class="note">' + esc(f.error) + '</div>';
+  html += '<button class="btn primary block" data-act="join-submit">' + (f.busy ? 'بنحاول...' : 'انضم') + '</button>';
+  html += '<div class="hint" style="margin-top:12px">لو مش معاك كود، اطلبه من مدرسك.</div>';
+  return html;
+}
+
+function viewStudentHome() {
+  var d = state.student;
+  if (!d || !d.student) return viewJoin();
+  var att = d.attendance || [];
+  var present = 0, absent = 0;
+  att.forEach(function (x) { if (x.status === 'absent') absent++; else present++; });
+  var pct = (present + absent) ? Math.round(present * 100 / (present + absent)) : 0;
+  var month = state.month;
+  var paid = null;
+  (d.payments || []).forEach(function (p) { if (p.month === month) paid = p; });
+  var fee = Number(d.group && d.group.fee) || 0;
+
+  var html = '<div class="topbar"><div class="grow"><h1>' + esc(d.student.name) + '</h1>' +
+    '<div class="sub">' + esc((d.group && d.group.name) || '') + '</div></div>' +
+    '<button class="icon-btn" data-act="sheet-student-account">' + I.more + '</button></div>';
+
+  html += studentBarHTML();
+
+  html += '<div class="hero"><div class="hero-stats">' +
+    '<div class="hero-stat"><b>' + numText(present) + '</b><span>حضرت</span></div>' +
+    '<div class="hero-stat"><b>' + numText(absent) + '</b><span>غيبت</span></div>' +
+    '<div class="hero-stat"><b>' + numText(pct) + '%</b><span>نسبة الحضور</span></div>' +
+    '</div></div>';
+
+  html += '<div class="section-title">اشتراك ' + fmtMonth(month) + '</div>';
+  if (paid) {
+    html += '<div class="card" style="padding:16px;display:flex;align-items:center;justify-content:space-between;gap:10px">' +
+      '<div><div class="row-title">مدفوع</div><div class="row-sub">' + fmtDateShort(paid.date) + '</div></div>' +
+      '<span class="pill ok">' + money(paid.amount) + '</span></div>';
+  } else {
+    html += '<div class="card" style="padding:16px;display:flex;align-items:center;justify-content:space-between;gap:10px">' +
+      '<div><div class="row-title">لسه متدفعش</div><div class="row-sub">الاشتراك ' + money(fee) + ' في الشهر</div></div>' +
+      '<span class="pill bad">مستحق</span></div>';
+  }
+
+  html += '<div class="section-title">سجل الحضور <span>' + numText(att.length) + ' حصة</span></div>';
+  if (!att.length) {
+    html += '<div class="card" style="padding:16px;text-align:center;color:#6B7C79;font-size:14px">لسه محضرة ولا حصة</div>';
+  } else {
+    html += att.slice(0, 30).map(function (x) {
+      var ok = x.status !== 'absent';
+      return '<div class="hist"><div><div class="h-date">' + fmtDate(x.date) + '</div></div>' +
+        '<span class="pill ' + (ok ? 'ok' : 'bad') + '">' + (ok ? 'حاضر' : 'غايب') + '</span></div>';
+    }).join('');
+  }
+  return html;
+}
+
+function submitJoin() {
+  var el = document.getElementById('f-joincode');
+  var code = String((el && el.value) || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+  if (code.length < 6) { state.joinForm = { code: code, error: 'الكود قصير، راجعه من المدرس', busy: false }; draw(); return; }
+  if (!online()) { state.joinForm = { code: code, error: 'محتاج نت مرة واحدة علشان تنضم', busy: false }; draw(); return; }
+
+  state.joinForm = { code: code, error: '', busy: true };
+  draw();
+
+  rpc('join_with_code', { p_code: code }).then(function (res) {
+    if (!res || !res.ok) {
+      var msg = (res && res.error === 'taken')
+        ? 'الكود ده مستخدم على حساب تاني. اطلب من المدرس كود جديد.'
+        : 'الكود غلط، راجعه من المدرس.';
+      state.joinForm = { code: code, error: msg, busy: false };
+      draw();
+      return;
+    }
+    state.joinForm = { code: '', error: '', busy: false };
+    state.mode = 'student';
+    writeStore();
+    return syncStudent().then(function () {
+      draw();
+      toast('تم · أهلاً ' + ((res && res.name) || ''));
+    });
+  }).catch(function (err) {
+    state.joinForm = { code: code, error: serverErrorText(err), busy: false };
+    draw();
+  });
+}
+
+function sheetStudentAccount() {
+  var body = '<div class="codebox"><div class="row-sub">الحساب</div>' +
+    '<div class="account-mail" dir="ltr">' + esc((state.auth && state.auth.email) || '') + '</div></div>' +
+    '<div class="row-sub" style="margin:4px 0 10px;white-space:normal">' + studentSyncLine() + '</div>' +
+    '<button class="btn primary block" data-act="student-refresh">' + I.upload + 'تحديث البيانات</button>' +
+    '<button class="btn ghost block mt" data-act="ask-signout">تسجيل الخروج</button>';
+  return sheetWrap('الحساب', body);
+}
+
+function detectMode() {
+  if (!state.auth || !online()) return Promise.resolve();
+  return rpc('student_home', {}).then(function (data) {
+    if (data && data.student) {
+      var changed = state.mode !== 'student';
+      state.mode = 'student';
+      state.student = data;
+      state.studentAt = Date.now();
+      writeStore();
+      if (changed) draw();
+      return;
+    }
+    var hasRows = state.db.groups.length || state.db.students.length || state.db.sessions.length || state.db.payments.length;
+    if (hasRows) {
+      if (state.mode !== 'teacher') { state.mode = 'teacher'; state.student = null; writeStore(); draw(); }
+      return;
+    }
+    if (!state.mode) { state.mode = 'ask'; writeStore(); draw(); }
+  }).catch(function () { });
+}
+
+function syncStudent() {
+  if (!state.auth) return Promise.resolve();
+  if (!online()) {
+    state.sync = { state: 'offline', at: state.sync.at, msg: '' };
+    updateSyncBar();
+    return Promise.resolve();
+  }
+  if (syncing) return Promise.resolve();
+  syncing = true;
+  state.sync = { state: 'busy', at: state.sync.at, msg: '' };
+  updateSyncBar();
+  return rpc('student_home', {}).then(function (data) {
+    if (data && data.student) {
+      state.student = data;
+      state.studentAt = Date.now();
+      writeStore();
+    }
+    state.sync = { state: 'ok', at: Date.now(), msg: '' };
+  }).catch(function (err) {
+    state.sync = { state: 'error', at: state.sync.at, msg: serverErrorText(err) };
+  }).then(function () {
+    syncing = false;
+    updateSyncBar();
+    draw();
+  });
+}
+
 function viewAuth() {
   var f = state.authForm;
   var login = f.mode !== 'signup';
@@ -793,6 +1063,7 @@ function sheetHTML(sh) {
   if (sh.type === 'payment') return sheetPayment(sh);
   if (sh.type === 'settings') return sheetSettings(sh);
   if (sh.type === 'signout') return sheetSignOut(sh);
+  if (sh.type === 'student-account') return sheetStudentAccount(sh);
   if (sh.type === 'confirm') return sheetConfirm(sh);
   return '';
 }
@@ -1077,6 +1348,12 @@ document.addEventListener('click', function (e) {
   }
   if (act === 'signout') { signOut(); return; }
   if (act === 'sync-now') { syncNow(); return; }
+  if (act === 'mode-teacher') { state.mode = 'teacher'; writeStore(); draw(); return; }
+  if (act === 'mode-student') { state.mode = 'student'; writeStore(); draw(); return; }
+  if (act === 'join-submit') { submitJoin(); return; }
+  if (act === 'copy-invite') { copyInvite(el.getAttribute('data-id')); return; }
+  if (act === 'share-invite') { shareInvite(el.getAttribute('data-id')); return; }
+  if (act === 'student-refresh') { syncStudent().then(function () { toast('تم التحديث'); }); return; }
 
   if (act === 'save-group') { saveGroup(); return; }
   if (act === 'save-student') { saveStudent(); return; }
@@ -1272,7 +1549,7 @@ function enterApp(s) {
   state.sync = { state: 'idle', at: 0, msg: '' };
   state.authForm = { mode: 'login', email: s.email || '', error: '', busy: false, notice: '' };
   draw();
-  return syncNow();
+  return syncNow().then(function () { return detectMode(); });
 }
 
 function signUp(email, password) {
@@ -1425,6 +1702,10 @@ function signOut() {
   dropAuth();
   STORE = STORE_LEGACY;
   resetDb();
+  state.mode = '';
+  state.student = null;
+  state.studentAt = 0;
+  state.joinForm = { code: '', error: '', busy: false };
   state.sheet = null;
   state.sync = { state: 'idle', at: 0, msg: '' };
   state.authForm = { mode: 'login', email: (a && a.email) || '', error: '', busy: false, notice: 'خرجت من حسابك. بياناتك محفوظة، وتقدر ترجع بنفس الإيميل.' };
@@ -1481,7 +1762,9 @@ function toRow(t, r) {
     return { id: r.id, name: r.name, fee: Number(r.fee) || 0, created_at: r.createdAt, updated_at: r.updatedAt, deleted: false };
   }
   if (t === 'students') {
-    return { id: r.id, group_id: r.groupId, name: r.name, phone: r.phone || '', created_at: r.createdAt, updated_at: r.updatedAt, deleted: false };
+    var st = { id: r.id, group_id: r.groupId, name: r.name, phone: r.phone || '', created_at: r.createdAt, updated_at: r.updatedAt, deleted: false };
+    if (r.inviteCode) st.invite_code = r.inviteCode;
+    return st;
   }
   if (t === 'sessions') {
     return { id: r.id, group_id: r.groupId, date: r.date, records: r.records || {}, created_at: r.createdAt, updated_at: r.updatedAt, deleted: false };
@@ -1498,7 +1781,7 @@ function fromRow(t, row) {
     return { id: row.id, name: row.name, fee: Number(row.fee) || 0, createdAt: row.created_at, updatedAt: row.updated_at };
   }
   if (t === 'students') {
-    return { id: row.id, groupId: row.group_id, name: row.name, phone: row.phone || '', createdAt: row.created_at, updatedAt: row.updated_at };
+    return { id: row.id, groupId: row.group_id, name: row.name, phone: row.phone || '', inviteCode: row.invite_code || '', studentUserId: row.student_user_id || '', joinedAt: row.joined_at || null, createdAt: row.created_at, updatedAt: row.updated_at };
   }
   if (t === 'sessions') {
     return { id: row.id, groupId: row.group_id, date: row.date, records: row.records || {}, createdAt: row.created_at, updatedAt: row.updated_at };
@@ -1564,6 +1847,10 @@ function api(method, path, body, prefer, retried) {
     if (ct.indexOf('json') < 0) return null;
     return res.json();
   });
+}
+
+function rpc(fn, args) {
+  return api('POST', '/rpc/' + fn, args || {});
 }
 
 function pushAll() {
@@ -1670,6 +1957,7 @@ function syncNow() {
     updateSyncBar();
     return Promise.resolve();
   }
+  if (state.mode === 'student') return syncStudent();
   if (!online()) {
     state.sync = { state: 'offline', at: state.sync.at, msg: '' };
     updateSyncBar();
@@ -1703,6 +1991,7 @@ function serverErrorText(err) {
   var m = String((err && err.message) || '');
   if (m.indexOf('Could not find the table') >= 0) return 'السيرفر لسه مش متظبط';
   if (m.indexOf('permission denied') >= 0) return 'السيرفر محتاج ملف SQL الجديد';
+  if (m.indexOf('does not exist') >= 0 || m.indexOf('Could not find the function') >= 0) return 'السيرفر محتاج ملف SQL الجديد';
   if (err && err.status === 401) return 'الجلسة خلصت، سجّل الدخول تاني';
   if (m.indexOf('Failed to fetch') >= 0) return 'مش قادر أوصل للسيرفر';
   return m || 'حصلت مشكلة في المزامنة';
