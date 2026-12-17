@@ -1,7 +1,9 @@
 'use strict';
 
-var STORE = 'mudarris.v1';
-var CODE_KEY = 'mudarris.code';
+var STORE_LEGACY = 'mudarris.v1';
+var STORE_PREFIX = 'mudarris.db.';
+var AUTH_KEY = 'mudarris.auth';
+var STORE = STORE_LEGACY;
 
 var SUPABASE_URL = 'https://jnlfjjhbwmalinkqhhqs.supabase.co';
 var SUPABASE_KEY = 'sb_publishable_9VGBgJVJrih3nIFyzG7ZTQ_P6hYhNg_';
@@ -11,7 +13,8 @@ var state = {
   db: { v: 1, groups: [], students: [], sessions: [], payments: [] },
   tomb: { groups: {}, students: {}, sessions: {}, payments: {} },
   snap: null,
-  code: '',
+  auth: null,
+  authForm: { mode: 'login', email: '', error: '', busy: false, notice: '' },
   month: '',
   sheet: null,
   sync: { state: 'idle', at: 0, msg: '' }
@@ -126,7 +129,6 @@ function load() {
     });
   });
 
-  try { state.code = localStorage.getItem(CODE_KEY) || ''; } catch (e) { state.code = ''; }
   state.snap = snapshot();
 }
 
@@ -275,6 +277,14 @@ function nav(hash) {
 
 var lastSheetKey = '';
 function draw() {
+  if (!state.auth) {
+    document.getElementById('app').innerHTML = viewAuth();
+    if (lastSheetKey !== '') {
+      document.getElementById('sheet').innerHTML = '';
+      lastSheetKey = '';
+    }
+    return;
+  }
   var v = parseHash();
   var html;
   if (v.name === 'group') html = viewGroup(v.id);
@@ -700,19 +710,11 @@ function sheetSettings() {
   var d = state.db;
   var body = '';
 
-  if (state.code) {
-    body += '<div class="codebox">' +
-      '<div class="row-sub">كود المدرس</div>' +
-      '<div class="codeval">' + esc(prettyCode(state.code)) + '</div>' +
-      '<button class="btn ghost small" data-act="copy-code">انسخ الكود</button></div>' +
-      '<div class="hint" style="margin-top:-4px">اكتب الكود ده على أي موبايل تاني يفتح نفس التطبيق، وهتلاقي كل بياناتك. متديهوش لحد.</div>' +
-      '<div class="row-sub" style="margin:4px 0 10px;white-space:normal">' + syncLineHTML() + '</div>' +
-      '<button class="btn primary block" data-act="sync-now">' + I.upload + 'مزامنة الآن</button>';
-  } else {
-    body += '<p class="row-sub" style="white-space:normal;margin-bottom:14px">لسه البيانات على الموبايل بس. اعمل كود وهتتحفظ على النت وتفتحها من أي موبايل.</p>' +
-      '<button class="btn primary block" data-act="code-new">اعمل كود جديد</button>' +
-      '<button class="btn ghost block mt" data-act="code-have">عندي كود</button>';
-  }
+  body += '<div class="codebox">' +
+    '<div class="row-sub">الحساب</div>' +
+    '<div class="account-mail" dir="ltr">' + esc((state.auth && state.auth.email) || '') + '</div></div>' +
+    '<div class="row-sub" style="margin:4px 0 10px;white-space:normal">' + syncLineHTML() + '</div>' +
+    '<button class="btn primary block" data-act="sync-now">' + I.upload + 'مزامنة الآن</button>';
 
   body += '<div class="section-title">النسخة الاحتياطية <span>ملف على الموبايل</span></div>' +
     '<div class="mini">' +
@@ -723,35 +725,52 @@ function sheetSettings() {
     '<button class="btn ghost block" data-act="export">' + I.download + 'تصدير نسخة بملف</button>' +
     '<button class="btn ghost block mt" data-act="import">' + I.upload + 'استيراد من ملف</button>' +
     '<div class="hint" style="margin-top:12px">الاستيراد بيضيف اللي مش موجود، ومش بيمسح أي حاجة عندك.</div>' +
-    '<button class="btn danger block" style="margin-top:14px" data-act="ask-clear">مسح كل البيانات</button>' +
+    '<button class="btn ghost block" style="margin-top:14px" data-act="ask-signout">تسجيل الخروج</button>' +
+    '<button class="btn danger block mt" data-act="ask-clear">مسح كل البيانات</button>' +
     '<input id="f-import" type="file" accept="application/json,.json" hidden>';
 
   return sheetWrap('الإعدادات', body);
 }
 
-function sheetWelcome() {
-  var body = '<p style="font-size:14.5px;color:#43524F;line-height:1.7;margin-bottom:16px">' +
-    'بياناتك هتتحفظ على السيرفر، وتقدر تفتحها من أي موبايل بنفس الكود. ولو النت قطع، التطبيق بيكمل شغل عادي ويزامن لوحده لما يرجع.</p>' +
-    '<button class="btn primary block" data-act="code-new">اعمل كود جديد</button>' +
-    '<button class="btn ghost block mt" data-act="code-have">عندي كود</button>';
-  return sheetWrap('احفظ بياناتك على النت', body);
+function viewAuth() {
+  var f = state.authForm;
+  var login = f.mode !== 'signup';
+  var html = '<div class="topbar"><div class="grow"><h1>دفتر المدرس</h1>' +
+    '<div class="sub">مجموعات · حضور · مدفوعات</div></div></div>';
+
+  html += '<div class="hero auth-hero">' +
+    '<div class="auth-title">' + (login ? 'تسجيل الدخول' : 'حساب جديد') + '</div>' +
+    '<div class="auth-sub">' + (login
+      ? 'ادخل بإيميلك وكلمة السر، وهتلاقي كل بياناتك زي ما سيبتها.'
+      : 'اعمل حساب بإيميلك. بياناتك هتتحفظ على النت وتفتح من أي موبايل بنفس الحساب.') + '</div>' +
+    '</div>';
+
+  html += '<div class="seg">' +
+    '<button class="' + (login ? 'on' : '') + '" data-act="auth-mode" data-mode="login">تسجيل الدخول</button>' +
+    '<button class="' + (login ? '' : 'on') + '" data-act="auth-mode" data-mode="signup">حساب جديد</button>' +
+    '</div>';
+
+  html += '<label class="field"><span>الإيميل</span>' +
+    '<input id="f-email" type="email" dir="ltr" inputmode="email" autocomplete="email" spellcheck="false" value="' + esc(f.email || '') + '"></label>' +
+    '<label class="field"><span>كلمة السر</span>' +
+    '<input id="f-password" type="password" dir="ltr" autocomplete="' + (login ? 'current-password' : 'new-password') + '"' +
+    (login ? '' : ' placeholder="6 حروف أو أرقام على الأقل"') + '></label>';
+
+  if (f.error) html += '<div class="note">' + esc(f.error) + '</div>';
+  if (f.notice) html += '<div class="note ok">' + esc(f.notice) + '</div>';
+
+  html += '<button class="btn primary block" data-act="auth-submit">' +
+    (f.busy ? 'لحظة...' : (login ? 'دخول' : 'إنشاء الحساب')) + '</button>';
+
+  html += '<div class="hint" style="margin-top:14px">بياناتك بتتحفظ على السيرفر وبتفتح من أي موبايل بنفس الحساب. ولو النت قطع، التطبيق بيكمل شغل عادي ويزامن لوحده لما يرجع.</div>';
+  return html;
 }
 
-function sheetNewCode(sh) {
-  var body = '<p style="font-size:14.5px;color:#43524F;line-height:1.7;margin-bottom:14px">الكود ده هو مفتاح بياناتك. اكتبه على أي موبايل تاني تفتح بيه نفس البيانات.</p>' +
-    '<div class="codebox"><div class="codeval big">' + esc(prettyCode(sh.code)) + '</div></div>' +
-    '<div class="note">احفظ الكود في مكان آمن. لو ضاع، مفيش طريقة نرجّع البيانات على موبايل تاني.</div>' +
-    '<button class="btn primary block" data-act="code-done">تمام، حفظته</button>' +
-    '<button class="btn ghost block mt" data-act="copy-code">انسخ الكود</button>';
-  return sheetWrap('الكود بتاعك', body);
-}
-
-function sheetEnterCode(sh) {
-  var body = '<p class="row-sub" style="white-space:normal;margin-bottom:12px">اكتب الكود اللي أخدته من الموبايل التاني. البيانات هتنزل هنا، واللي على الموبايل ده هيتضاف معاها.</p>' +
-    '<label class="field"><span>الكود</span><input id="f-code" type="text" dir="ltr" placeholder="ABC-DEF-GHJ" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>' +
-    (sh.error ? '<div class="note">' + esc(sh.error) + '</div>' : '') +
-    '<button class="btn primary block" data-act="code-join">' + (sh.busy ? 'بيحاول...' : 'اربط الكود') + '</button>';
-  return sheetWrap('عندي كود', body);
+function sheetSignOut(sh) {
+  var body = '<p style="font-size:14.5px;color:#43524F;margin-bottom:18px;line-height:1.65">' + esc(sh.text) + '</p>' +
+    '<button class="btn danger block" data-act="signout">تسجيل الخروج</button>' +
+    '<button class="btn ghost block mt" data-act="close-sheet">إلغاء</button>';
+  return sheetWrap(sh.title, body);
 }
 
 function sheetConfirm(sh) {
@@ -767,9 +786,7 @@ function sheetHTML(sh) {
   if (sh.type === 'session') return sheetSession(sh);
   if (sh.type === 'payment') return sheetPayment(sh);
   if (sh.type === 'settings') return sheetSettings(sh);
-  if (sh.type === 'welcome') return sheetWelcome(sh);
-  if (sh.type === 'newcode') return sheetNewCode(sh);
-  if (sh.type === 'entercode') return sheetEnterCode(sh);
+  if (sh.type === 'signout') return sheetSignOut(sh);
   if (sh.type === 'confirm') return sheetConfirm(sh);
   return '';
 }
@@ -1038,13 +1055,20 @@ document.addEventListener('click', function (e) {
     return;
   }
   if (act === 'sheet-settings') { openSheet({ type: 'settings' }); return; }
-  if (act === 'sheet-welcome') { openSheet({ type: 'welcome' }); return; }
-  if (act === 'code-new') { makeCode(); return; }
-  if (act === 'code-have') { openSheet({ type: 'entercode', error: '', busy: false }); return; }
-  if (act === 'code-join') { joinCode(); return; }
-  if (act === 'code-force') { forceCode(el.getAttribute('data-code')); return; }
-  if (act === 'code-done') { finishSheet(null); toast('احفظ الكود في مكان آمن'); return; }
-  if (act === 'copy-code') { copyCode(); return; }
+  if (act === 'auth-mode') {
+    state.authForm = { mode: el.getAttribute('data-mode'), email: state.authForm.email, error: '', busy: false, notice: '' };
+    draw();
+    return;
+  }
+  if (act === 'auth-submit') { submitAuth(); return; }
+  if (act === 'ask-signout') {
+    openSheet({
+      type: 'signout', title: 'تسجيل الخروج',
+      text: 'هتخرج من حسابك على الموبايل ده. بياناتك هتفضل على السيرفر، وتقدر ترجع بنفس الإيميل وكلمة السر.'
+    });
+    return;
+  }
+  if (act === 'signout') { signOut(); return; }
   if (act === 'sync-now') { syncNow(); return; }
 
   if (act === 'save-group') { saveGroup(); return; }
@@ -1084,6 +1108,8 @@ document.addEventListener('click', function (e) {
 
 function init() {
   state.month = monthKey(new Date());
+  state.auth = loadAuth();
+  if (state.auth) STORE = STORE_PREFIX + state.auth.user_id;
   load();
   if (!location.hash) history.replaceState(null, '', '#/groups');
 
@@ -1118,34 +1144,211 @@ function init() {
 
   draw();
 
-  if (!state.code) {
-    setTimeout(function () {
-      if (!state.code && !state.sheet) openSheet({ type: 'welcome' });
-    }, 500);
-  } else {
-    syncNow();
-  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || state.auth) return;
+    var t = e.target;
+    if (t && (t.id === 'f-email' || t.id === 'f-password')) {
+      e.preventDefault();
+      submitAuth();
+    }
+  });
+
+  if (state.auth) syncNow();
 }
 
 // ===== السيرفر والمزامنة =====
 
-function normCode(v) {
-  return String(v || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+// ===== الحساب: إيميل وكلمة سر =====
+
+function resetDb() {
+  state.db = { v: 1, groups: [], students: [], sessions: [], payments: [] };
+  state.tomb = { groups: {}, students: {}, sessions: {}, payments: {} };
+  state.snap = null;
 }
 
-function prettyCode(v) {
-  return normCode(v).replace(/(.{3})(?=.)/g, '$1-');
+function loadAuth() {
+  try {
+    var raw = localStorage.getItem(AUTH_KEY);
+    if (!raw) return null;
+    var a = JSON.parse(raw);
+    if (a && a.access_token && a.user_id) return a;
+  } catch (e) { }
+  return null;
 }
 
-function genCode() {
-  var abc = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  var buf = new Uint32Array(9);
-  var i;
-  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(buf);
-  else for (i = 0; i < 9; i++) buf[i] = Math.floor(Math.random() * 4294967295);
-  var out = '';
-  for (i = 0; i < 9; i++) out += abc.charAt(buf[i] % abc.length);
-  return out;
+function saveAuth(a) {
+  state.auth = a;
+  try { localStorage.setItem(AUTH_KEY, JSON.stringify(a)); } catch (e) { }
+}
+
+function dropAuth() {
+  state.auth = null;
+  try { localStorage.removeItem(AUTH_KEY); } catch (e) { }
+}
+
+function authCall(path, body) {
+  return fetch(SUPABASE_URL + '/auth/v1' + path, {
+    method: 'POST',
+    headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store'
+  }).then(function (res) {
+    var ct = res.headers.get('content-type') || '';
+    var read = ct.indexOf('json') >= 0 ? res.json() : res.text();
+    return read.then(function (data) {
+      if (!res.ok) {
+        var err = new Error(authErrorText(data, res.status));
+        err.status = res.status;
+        err.data = data;
+        throw err;
+      }
+      return data;
+    }, function () {
+      var err2 = new Error('حصلت مشكلة (' + res.status + ')');
+      err2.status = res.status;
+      throw err2;
+    });
+  });
+}
+
+function authErrorText(data, status) {
+  var m = '';
+  if (data && typeof data === 'object') m = data.msg || data.error_description || data.message || data.error || '';
+  else if (typeof data === 'string') m = data;
+  m = String(m || '');
+  if (m.indexOf('Invalid login credentials') >= 0) return 'الإيميل أو كلمة السر غلط';
+  if (m.indexOf('already registered') >= 0) return 'الإيميل ده متسجل قبل كده، سجّل الدخول';
+  if (m.indexOf('Password should be') >= 0) return 'كلمة السر لازم 6 حروف أو أرقام على الأقل';
+  if (m.indexOf('Unable to validate email') >= 0 || m.indexOf('invalid format') >= 0) return 'اكتب إيميل صحيح';
+  if (m.indexOf('Email not confirmed') >= 0) return 'لازم تأكد الإيميل من الرسالة اللي بعتناها الأول';
+  if (m.indexOf('For security purposes') >= 0 || status === 429) return 'محاولات كتير، استنى شوية وجرب تاني';
+  if (m.toLowerCase().indexOf('signups not allowed') >= 0) return 'التسجيل مقفول على السيرفر';
+  return m || ('حصلت مشكلة (' + status + ')');
+}
+
+function sessionFrom(data) {
+  if (!data || !data.access_token || !data.user) return null;
+  return {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token || '',
+    expires_at: Math.floor(Date.now() / 1000) + (Number(data.expires_in) || 3600),
+    user_id: data.user.id,
+    email: data.user.email || ''
+  };
+}
+
+function enterApp(s) {
+  saveAuth(s);
+  STORE = STORE_PREFIX + s.user_id;
+  var hadBucket = false;
+  try { hadBucket = !!localStorage.getItem(STORE); } catch (e) { }
+  if (!hadBucket) {
+    try {
+      var legacy = localStorage.getItem(STORE_LEGACY);
+      if (legacy) {
+        localStorage.setItem(STORE, legacy);
+        localStorage.removeItem(STORE_LEGACY);
+        localStorage.removeItem('mudarris.code');
+      }
+    } catch (e) { }
+  }
+  resetDb();
+  load();
+  state.sheet = null;
+  state.sync = { state: 'idle', at: 0, msg: '' };
+  state.authForm = { mode: 'login', email: s.email || '', error: '', busy: false, notice: '' };
+  draw();
+  return syncNow();
+}
+
+function signUp(email, password) {
+  return authCall('/signup', { email: email, password: password }).then(function (data) {
+    var s = sessionFrom(data);
+    if (s) return enterApp(s);
+    return { confirm: true };
+  });
+}
+
+function signIn(email, password) {
+  return authCall('/token?grant_type=password', { email: email, password: password }).then(function (data) {
+    var s = sessionFrom(data);
+    if (!s) throw new Error('مش قادر أفتح الجلسة');
+    return enterApp(s);
+  });
+}
+
+function refreshSession() {
+  var a = state.auth;
+  if (!a || !a.refresh_token) return Promise.reject(new Error('الجلسة خلصت'));
+  return authCall('/token?grant_type=refresh_token', { refresh_token: a.refresh_token }).then(function (data) {
+    var s = sessionFrom(data);
+    if (!s) throw new Error('الجلسة خلصت');
+    s.email = s.email || a.email || '';
+    saveAuth(s);
+    return s;
+  });
+}
+
+function onAuthLost(msg) {
+  dropAuth();
+  STORE = STORE_LEGACY;
+  resetDb();
+  state.sheet = null;
+  state.sync = { state: 'idle', at: 0, msg: '' };
+  state.authForm = { mode: 'login', email: '', error: msg || 'الجلسة خلصت، سجّل الدخول تاني', busy: false, notice: '' };
+  draw();
+}
+
+function signOut() {
+  var a = state.auth;
+  dropAuth();
+  STORE = STORE_LEGACY;
+  resetDb();
+  state.sheet = null;
+  state.sync = { state: 'idle', at: 0, msg: '' };
+  state.authForm = { mode: 'login', email: (a && a.email) || '', error: '', busy: false, notice: 'خرجت من حسابك. بياناتك محفوظة، وتقدر ترجع بنفس الإيميل.' };
+  draw();
+  if (a && a.access_token) {
+    fetch(SUPABASE_URL + '/auth/v1/logout', {
+      method: 'POST',
+      headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + a.access_token },
+      cache: 'no-store'
+    }).catch(function () { });
+  }
+}
+
+function setAuthError(msg, email) {
+  state.authForm = { mode: state.authForm.mode, email: email || state.authForm.email, error: msg, busy: false, notice: '' };
+  draw();
+}
+
+function submitAuth() {
+  var emailEl = document.getElementById('f-email');
+  var passEl = document.getElementById('f-password');
+  var email = String((emailEl && emailEl.value) || '').trim().toLowerCase();
+  var pass = String((passEl && passEl.value) || '');
+  var mode = state.authForm.mode;
+
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { setAuthError('اكتب إيميل صحيح', email); return; }
+  if (pass.length < 6) { setAuthError('كلمة السر لازم 6 حروف أو أرقام على الأقل', email); return; }
+  if (!online()) { setAuthError('محتاج نت مرة واحدة علشان تسجل الدخول', email); return; }
+
+  state.authForm = { mode: mode, email: email, error: '', busy: true, notice: '' };
+  draw();
+
+  (mode === 'signup' ? signUp(email, pass) : signIn(email, pass)).then(function (r) {
+    if (r && r.confirm) {
+      state.authForm = {
+        mode: 'login', email: email, error: '', busy: false,
+        notice: 'بعتنا رسالة تأكيد على ' + email + '. افتحها واضغط على التأكيد، وبعدها سجّل الدخول من هنا.'
+      };
+      draw();
+      return;
+    }
+    toast(mode === 'signup' ? 'تم إنشاء الحساب' : 'أهلاً بيك');
+  }).catch(function (err) {
+    setAuthError((err && err.message) || 'حصلت مشكلة', email);
+  });
 }
 
 function online() {
@@ -1186,22 +1389,46 @@ function fromRow(t, row) {
   };
 }
 
-function api(method, path, body, prefer, code) {
-  var useCode = code === undefined ? state.code : code;
-  var headers = {
-    apikey: SUPABASE_KEY,
-    Authorization: 'Bearer ' + SUPABASE_KEY,
-    'x-teacher-code': useCode
-  };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (prefer) headers.Prefer = prefer;
+function ensureToken() {
+  var a = state.auth;
+  if (!a) return Promise.reject(new Error('مش مسجل دخول'));
+  if (!a.expires_at || a.expires_at - 90 > Math.floor(Date.now() / 1000)) return Promise.resolve();
+  if (!online()) return Promise.resolve();
+  return refreshSession().catch(function (err) {
+    if (err && (err.status === 400 || err.status === 401)) {
+      onAuthLost('الجلسة خلصت، سجّل الدخول تاني');
+      throw err;
+    }
+    return null;
+  });
+}
 
-  return fetch(SUPABASE_URL + '/rest/v1' + path, {
-    method: method,
-    headers: headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    cache: 'no-store'
+function api(method, path, body, prefer, retried) {
+  if (!state.auth) return Promise.reject(new Error('مش مسجل دخول'));
+
+  return ensureToken().then(function () {
+    var headers = {
+      apikey: SUPABASE_KEY,
+      Authorization: 'Bearer ' + state.auth.access_token
+    };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (prefer) headers.Prefer = prefer;
+
+    return fetch(SUPABASE_URL + '/rest/v1' + path, {
+      method: method,
+      headers: headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: 'no-store'
+    });
   }).then(function (res) {
+    if (res.status === 401 && !retried) {
+      return refreshSession().then(function () {
+        return api(method, path, body, prefer, true);
+      }, function (err) {
+        if (err && (err.status === 400 || err.status === 401)) onAuthLost('الجلسة خلصت، سجّل الدخول تاني');
+        throw err;
+      });
+    }
     if (!res.ok) {
       return res.text().then(function (txt) {
         var msg = 'HTTP ' + res.status;
@@ -1309,7 +1536,7 @@ var syncTimer = null;
 var syncing = false;
 
 function queueSync() {
-  if (!state.code || !online()) {
+  if (!state.auth || !online()) {
     updateSyncBar();
     return;
   }
@@ -1318,7 +1545,7 @@ function queueSync() {
 }
 
 function syncNow() {
-  if (!state.code) {
+  if (!state.auth) {
     updateSyncBar();
     return Promise.resolve();
   }
@@ -1354,7 +1581,7 @@ function syncNow() {
 function serverErrorText(err) {
   var m = String((err && err.message) || '');
   if (m.indexOf('Could not find the table') >= 0) return 'السيرفر لسه مش متظبط';
-  if (err && err.status === 401) return 'مفتاح السيرفر مش مقبول';
+  if (err && err.status === 401) return 'الجلسة خلصت، سجّل الدخول تاني';
   if (m.indexOf('Failed to fetch') >= 0) return 'مش قادر أوصل للسيرفر';
   return m || 'حصلت مشكلة في المزامنة';
 }
@@ -1368,9 +1595,7 @@ function timeAgo(ts) {
 }
 
 function syncBarHTML() {
-  if (!state.code) {
-    return '<button class="syncbar warn" data-act="sheet-welcome"><span class="dot"></span>مش مربوط بسيرفر · دوس لتحفظ بياناتك على النت</button>';
-  }
+  if (!state.auth) return '';
   var s = state.sync;
   if (s.state === 'busy') return '<div class="syncbar"><span class="dot"></span>بيحفظ على السيرفر...</div>';
   if (s.state === 'error') return '<button class="syncbar err" data-act="sheet-settings"><span class="dot"></span>مش متزامن · ' + esc(s.msg) + '</button>';
@@ -1381,7 +1606,7 @@ function syncBarHTML() {
 
 function syncLineHTML() {
   var s = state.sync;
-  if (!state.code) return 'مش مربوط بسيرفر';
+  if (!state.auth) return 'مش مسجل دخول';
   if (!online()) return 'من غير إنترنت · آخر مزامنة ' + timeAgo(s.at);
   if (s.state === 'busy') return 'بيزامن دلوقتي...';
   if (s.state === 'error') return 'آخر محاولة فشلت: ' + esc(s.msg);
@@ -1392,91 +1617,6 @@ function syncLineHTML() {
 function updateSyncBar() {
   var el = document.getElementById('syncbar');
   if (el) el.innerHTML = syncBarHTML();
-}
-
-function copyCode() {
-  var c = prettyCode(state.code);
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(c).then(function () {
-      toast('تم نسخ الكود');
-    }, function () {
-      toast('الكود: ' + c);
-    });
-  } else {
-    toast('الكود: ' + c);
-  }
-}
-
-function setCode(code) {
-  state.code = code;
-  try { localStorage.setItem(CODE_KEY, code); } catch (e) { }
-}
-
-function makeCode() {
-  setCode(genCode());
-  state.sheet = { type: 'newcode', code: state.code };
-  draw();
-  syncNow();
-}
-
-function applyCode(code) {
-  setCode(code);
-  state.sync = { state: 'idle', at: 0, msg: '' };
-  return pullAll()
-    .then(function () { return pushAll(); })
-    .then(function () {
-      state.sync = { state: 'ok', at: Date.now(), msg: '' };
-      updateSyncBar();
-    });
-}
-
-function joinCode() {
-  var input = document.getElementById('f-code');
-  var code = normCode(input ? input.value : '');
-  if (code.length !== 9) {
-    state.sheet = { type: 'entercode', error: 'الكود لازم 9 حروف وأرقام', busy: false };
-    draw();
-    return;
-  }
-  if (!online()) {
-    state.sheet = { type: 'entercode', error: 'محتاج نت مرة واحدة علشان تجيب البيانات', busy: false };
-    draw();
-    return;
-  }
-
-  state.sheet = { type: 'entercode', busy: true };
-  draw();
-
-  api('GET', '/groups?select=id&limit=1', undefined, undefined, code).then(function (rows) {
-    if (!rows || !rows.length) {
-      state.sheet = {
-        type: 'confirm',
-        title: 'مفيش بيانات على الكود ده',
-        text: 'الكود ده مفيهوش أي بيانات على السيرفر. لو متأكد إنه صح هنبدأ بيه من الأول. لو الكود غلط، ارجع واكتبه تاني.',
-        label: 'ابدأ بالكود ده',
-        act: 'code-force',
-        data: ' data-code="' + code + '"'
-      };
-      draw();
-      return;
-    }
-    return applyCode(code).then(function () {
-      finishSheet('#/groups');
-      toast('تم ربط الكود ونزّلت البيانات');
-    });
-  }).catch(function (err) {
-    state.sheet = { type: 'entercode', error: serverErrorText(err), busy: false };
-    draw();
-  });
-}
-
-function forceCode(code) {
-  applyCode(code).then(function () {
-    finishSheet('#/groups');
-    toast('تم ربط الكود');
-  }).catch(function (err) {
-    toast(serverErrorText(err));
-  });
 }
 
 init();

@@ -1,73 +1,48 @@
--- دفتر المدرس: إعداد السيرفر (شغّله مرة واحدة من SQL Editor في Supabase)
+-- دفتر المدرس: ربط البيانات بحساب المدرس (إيميل وكلمة سر)
+-- شغّل الملف ده كله مرة واحدة من SQL Editor في Supabase.
+-- آمن إنه يتشغّل على المشروع الحالي، وبيستبدل طريقة كود المدرس القديمة.
 
--- 1) بصمة كود المدرس (التطبيق بيبعتها في الهيدر x-teacher-code)
-create or replace function public.request_code_hash()
-returns text
-language sql
-stable
-as $$
-  select case
-    when h.code is null or h.code = '' then null
-    else md5(h.code)
-  end
-  from (
-    select nullif(coalesce(current_setting('request.headers', true), ''), '')::json ->> 'x-teacher-code' as code
-  ) h
-$$;
+-- 1) شيل بيانات التجربة القديمة (كانت مربوطة بالكود)
+delete from public.payments;
+delete from public.sessions;
+delete from public.students;
+delete from public.groups;
 
--- 2) الجداول
-create table if not exists public.groups (
-  id uuid primary key,
-  code_hash text not null default public.request_code_hash(),
-  name text not null,
-  fee numeric not null default 0,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  deleted boolean not null default false
-);
+-- 2) شيل الحماية القديمة اللي كانت شغالة بكود المدرس
+drop policy if exists edu_groups_all on public.groups;
+drop policy if exists edu_students_all on public.students;
+drop policy if exists edu_sessions_all on public.sessions;
+drop policy if exists edu_payments_all on public.payments;
 
-create table if not exists public.students (
-  id uuid primary key,
-  code_hash text not null default public.request_code_hash(),
-  group_id uuid not null,
-  name text not null,
-  phone text not null default '',
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  deleted boolean not null default false
-);
+revoke all on public.groups from anon;
+revoke all on public.students from anon;
+revoke all on public.sessions from anon;
+revoke all on public.payments from anon;
 
-create table if not exists public.sessions (
-  id uuid primary key,
-  code_hash text not null default public.request_code_hash(),
-  group_id uuid not null,
-  date date not null,
-  records jsonb not null default '{}'::jsonb,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  deleted boolean not null default false
-);
+drop index if exists groups_code_idx;
+drop index if exists students_code_idx;
+drop index if exists sessions_code_idx;
+drop index if exists payments_code_idx;
 
-create table if not exists public.payments (
-  id uuid primary key,
-  code_hash text not null default public.request_code_hash(),
-  group_id uuid not null,
-  student_id uuid not null,
-  month text not null,
-  amount numeric not null default 0,
-  date date not null,
-  note text not null default '',
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  deleted boolean not null default false
-);
+-- 3) شيل عمود الكود، وحدد صاحب كل صف بحساب Supabase
+alter table public.groups drop column if exists code_hash;
+alter table public.students drop column if exists code_hash;
+alter table public.sessions drop column if exists code_hash;
+alter table public.payments drop column if exists code_hash;
 
-create index if not exists groups_code_idx on public.groups (code_hash);
-create index if not exists students_code_idx on public.students (code_hash);
-create index if not exists sessions_code_idx on public.sessions (code_hash);
-create index if not exists payments_code_idx on public.payments (code_hash);
+drop function if exists public.request_code_hash();
 
--- 3) منع موبايل قديم من الكتابة فوق بيانات أحدث
+alter table public.groups add column if not exists user_id uuid not null default auth.uid() references auth.users(id) on delete cascade;
+alter table public.students add column if not exists user_id uuid not null default auth.uid() references auth.users(id) on delete cascade;
+alter table public.sessions add column if not exists user_id uuid not null default auth.uid() references auth.users(id) on delete cascade;
+alter table public.payments add column if not exists user_id uuid not null default auth.uid() references auth.users(id) on delete cascade;
+
+create index if not exists groups_user_idx on public.groups (user_id);
+create index if not exists students_user_idx on public.students (user_id);
+create index if not exists sessions_user_idx on public.sessions (user_id);
+create index if not exists payments_user_idx on public.payments (user_id);
+
+-- 4) منع موبايل قديم من الكتابة فوق بيانات أحدث
 create or replace function public.keep_newest()
 returns trigger
 language plpgsql
@@ -95,39 +70,39 @@ drop trigger if exists keep_newest_payments on public.payments;
 create trigger keep_newest_payments before update on public.payments
   for each row execute function public.keep_newest();
 
--- 4) تشغيل عزل البيانات لكل مدرس
+-- 5) العزل: كل مدرس بيشوف ويعدل صفوفه هو بس
 alter table public.groups enable row level security;
 alter table public.students enable row level security;
 alter table public.sessions enable row level security;
 alter table public.payments enable row level security;
 
-drop policy if exists edu_groups_all on public.groups;
-create policy edu_groups_all on public.groups
-  for all to anon
-  using (code_hash = public.request_code_hash())
-  with check (code_hash = public.request_code_hash());
+drop policy if exists edu_groups_own on public.groups;
+create policy edu_groups_own on public.groups
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
 
-drop policy if exists edu_students_all on public.students;
-create policy edu_students_all on public.students
-  for all to anon
-  using (code_hash = public.request_code_hash())
-  with check (code_hash = public.request_code_hash());
+drop policy if exists edu_students_own on public.students;
+create policy edu_students_own on public.students
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
 
-drop policy if exists edu_sessions_all on public.sessions;
-create policy edu_sessions_all on public.sessions
-  for all to anon
-  using (code_hash = public.request_code_hash())
-  with check (code_hash = public.request_code_hash());
+drop policy if exists edu_sessions_own on public.sessions;
+create policy edu_sessions_own on public.sessions
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
 
-drop policy if exists edu_payments_all on public.payments;
-create policy edu_payments_all on public.payments
-  for all to anon
-  using (code_hash = public.request_code_hash())
-  with check (code_hash = public.request_code_hash());
+drop policy if exists edu_payments_own on public.payments;
+create policy edu_payments_own on public.payments
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
 
--- 5) صلاحيات الوصول من التطبيق
-grant usage on schema public to anon;
-grant select, insert, update, delete on public.groups to anon;
-grant select, insert, update, delete on public.students to anon;
-grant select, insert, update, delete on public.sessions to anon;
-grant select, insert, update, delete on public.payments to anon;
+-- 6) صلاحيات الوصول للمسجلين دخول بس (الزائر من غير حساب مالوش أي وصول)
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.groups to authenticated;
+grant select, insert, update, delete on public.students to authenticated;
+grant select, insert, update, delete on public.sessions to authenticated;
+grant select, insert, update, delete on public.payments to authenticated;
