@@ -1220,6 +1220,7 @@ function authErrorText(data, status) {
   if (m.indexOf('already registered') >= 0) return 'الإيميل ده متسجل قبل كده، سجّل الدخول';
   if (m.indexOf('Password should be') >= 0) return 'كلمة السر لازم 6 حروف أو أرقام على الأقل';
   if (m.indexOf('Unable to validate email') >= 0 || m.indexOf('invalid format') >= 0) return 'اكتب إيميل صحيح';
+  if (m.indexOf('is invalid') >= 0) return 'الإيميل ده مش مقبول، اكتب إيميل حقيقي زي name@gmail.com';
   if (m.indexOf('Email not confirmed') >= 0) return 'لازم تأكد الإيميل من الرسالة اللي بعتناها الأول';
   if (m.indexOf('For security purposes') >= 0 || status === 429) return 'محاولات كتير، استنى شوية وجرب تاني';
   if (m.toLowerCase().indexOf('signups not allowed') >= 0) return 'التسجيل مقفول على السيرفر';
@@ -1581,6 +1582,7 @@ function syncNow() {
 function serverErrorText(err) {
   var m = String((err && err.message) || '');
   if (m.indexOf('Could not find the table') >= 0) return 'السيرفر لسه مش متظبط';
+  if (m.indexOf('permission denied') >= 0) return 'السيرفر محتاج ملف SQL الجديد';
   if (err && err.status === 401) return 'الجلسة خلصت، سجّل الدخول تاني';
   if (m.indexOf('Failed to fetch') >= 0) return 'مش قادر أوصل للسيرفر';
   return m || 'حصلت مشكلة في المزامنة';
