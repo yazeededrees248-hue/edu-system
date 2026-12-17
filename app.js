@@ -985,7 +985,7 @@ function viewStudentSide() {
       '<div class="note">السيرفر لسه مش متظبط للجزء ده. كلّم المدرس يشغّل ملف SQL الجديد، وبعدها اضغط تحديث.</div>' +
       '<button class="btn primary block" data-act="student-refresh">تحديث</button>';
   }
-  if (!st.profile || state.editing) return viewStudentSetup();
+  if (!st.profile || !st.profile.grade || state.editing) return viewStudentSetup();
   if (st.member) return viewStudentHome(st.member);
   return viewStudentGroups();
 }

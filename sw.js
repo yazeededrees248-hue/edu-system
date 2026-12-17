@@ -1,4 +1,4 @@
-var CACHE = 'mudarris-v20';
+var CACHE = 'mudarris-v21';
 var ASSETS = ['./', './index.html', './app.js', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', function (e) {
