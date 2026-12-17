@@ -1,4 +1,4 @@
-var CACHE = 'mudarris-v2';
+var CACHE = 'mudarris-v3';
 var ASSETS = ['./', './index.html', './app.js', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', function (e) {
@@ -27,6 +27,7 @@ self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
   var url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
+  if (url.pathname.slice(-6) === 'sw.js') return;
 
   e.respondWith(
     caches.match(e.request).then(function (hit) {
