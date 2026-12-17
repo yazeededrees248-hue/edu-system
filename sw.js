@@ -1,4 +1,4 @@
-var CACHE = 'mudarris-v5';
+var CACHE = 'mudarris-v6';
 var ASSETS = ['./', './index.html', './app.js', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', function (e) {
@@ -32,7 +32,7 @@ self.addEventListener('fetch', function (e) {
   e.respondWith(
     caches.match(e.request).then(function (hit) {
       if (hit) {
-        fetch(e.request).then(function (res) {
+        fetch(e.request, { cache: 'reload' }).then(function (res) {
           if (res && res.status === 200) {
             caches.open(CACHE).then(function (c) { c.put(e.request, res.clone()); });
           }
