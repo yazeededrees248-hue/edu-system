@@ -235,6 +235,8 @@ begin
 end $$;
 
 revoke all on function public.join_with_code(text) from public;
+revoke all on function public.join_with_code(text) from anon;
 revoke all on function public.student_home() from public;
+revoke all on function public.student_home() from anon;
 grant execute on function public.join_with_code(text) to authenticated;
 grant execute on function public.student_home() to authenticated;
