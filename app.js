@@ -871,9 +871,7 @@ function viewStart() {
   html += '<div class="hero auth-hero"><div class="auth-title">انت مين؟</div>' +
     '<div class="auth-sub">اختار مرة واحدة، وكل واحد هيدخل على واجهته.</div></div>';
   html += '<button class="btn primary block" data-act="nav" data-hash="#/signup">تسجيل كطالب</button>';
-  html += '<div class="hint" style="margin:8px 0 16px">الطالب بيدخل بجوجل، بيكتب رقمه ومرحلته، وبعدها يطلب ينضم لمجموعة.</div>';
-  html += '<button class="btn ghost block" data-act="nav" data-hash="#/groups">تسجيل كمدرس</button>';
-  html += '<div class="hint" style="margin-top:8px">المدرس بيدخل بحسابه، وبيقبل الطلبات ويدير الحضور والمدفوعات.</div>';
+  html += '<button class="btn ghost block mt" data-act="nav" data-hash="#/groups">تسجيل كمدرس</button>';
   return html;
 }
 
