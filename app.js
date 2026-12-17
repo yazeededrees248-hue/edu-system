@@ -967,7 +967,9 @@ function submitStudentAuth() {
       .then(function () { return refreshStudent(); })
       .then(function () { toast('تم إنشاء الحساب · اختار مرحلتك'); });
   }).catch(function (err) {
-    state.studentAuth = { mode: f.mode, error: (err && err.message) || 'حصلت مشكلة', busy: false, notice: '' };
+    var msg = (err && err.message) || 'حصلت مشكلة';
+    state.studentAuth = { mode: f.mode, error: msg, busy: false, notice: '' };
+    state.studentForm = { name: form.name, email: form.email, phone: form.phone, guardian: form.guardian, grade: form.grade, error: serverErrorText(err), busy: false };
     draw();
   });
 }
