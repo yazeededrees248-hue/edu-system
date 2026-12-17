@@ -1368,9 +1368,8 @@ function oauthReturn() {
 
   var errInQuery = /[?&]error=([^&]+)/.exec(search);
   if (errInQuery) {
-    var desc = /[?&]error_description=([^&]+)/.exec(search);
     history.replaceState(null, '', location.pathname + '#/groups');
-    return { error: desc ? decodeURIComponent(desc[1].replace(/\+/g, ' ')) : 'الدخول بجوجل اتلغى، جرب تاني' };
+    return { error: 'الدخول بجوجل مكمّلش. جرب تاني، أو ادخل بالإيميل وكلمة السر.' };
   }
 
   var m = /[?&]code=([^&]+)/.exec(search);
