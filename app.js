@@ -1,11 +1,20 @@
 'use strict';
 
 var STORE = 'mudarris.v1';
+var CODE_KEY = 'mudarris.code';
+
+var SUPABASE_URL = 'https://jnlfjjhbwmalinkqhhqs.supabase.co';
+var SUPABASE_KEY = 'sb_publishable_9VGBgJVJrih3nIFyzG7ZTQ_P6hYhNg_';
+var TABLES = ['groups', 'students', 'sessions', 'payments'];
 
 var state = {
   db: { v: 1, groups: [], students: [], sessions: [], payments: [] },
+  tomb: { groups: {}, students: {}, sessions: {}, payments: {} },
+  snap: null,
+  code: '',
   month: '',
-  sheet: null
+  sheet: null,
+  sync: { state: 'idle', at: 0, msg: '' }
 };
 
 var I = {
@@ -90,25 +99,85 @@ function toast(text) {
 function load() {
   try {
     var raw = localStorage.getItem(STORE);
-    if (!raw) return;
-    var d = JSON.parse(raw);
-    if (!d || typeof d !== 'object') return;
-    state.db = {
-      v: 1,
-      groups: Array.isArray(d.groups) ? d.groups : [],
-      students: Array.isArray(d.students) ? d.students : [],
-      sessions: Array.isArray(d.sessions) ? d.sessions : [],
-      payments: Array.isArray(d.payments) ? d.payments : []
-    };
+    if (raw) {
+      var d = JSON.parse(raw);
+      if (d && typeof d === 'object') {
+        state.db = {
+          v: 1,
+          groups: Array.isArray(d.groups) ? d.groups : [],
+          students: Array.isArray(d.students) ? d.students : [],
+          sessions: Array.isArray(d.sessions) ? d.sessions : [],
+          payments: Array.isArray(d.payments) ? d.payments : []
+        };
+        if (d.tomb && typeof d.tomb === 'object') {
+          TABLES.forEach(function (t) {
+            if (d.tomb[t] && typeof d.tomb[t] === 'object') state.tomb[t] = d.tomb[t];
+          });
+        }
+      }
+    }
   } catch (e) { }
+
+  var now = new Date().toISOString();
+  TABLES.forEach(function (t) {
+    state.db[t].forEach(function (r) {
+      if (!r.createdAt) r.createdAt = now;
+      if (!r.updatedAt) r.updatedAt = r.createdAt;
+    });
+  });
+
+  try { state.code = localStorage.getItem(CODE_KEY) || ''; } catch (e) { state.code = ''; }
+  state.snap = snapshot();
 }
 
-function persist() {
+function snapshot() {
+  var s = {};
+  TABLES.forEach(function (t) {
+    s[t] = {};
+    state.db[t].forEach(function (r) { s[t][r.id] = JSON.stringify(r); });
+  });
+  return s;
+}
+
+function writeStore() {
   try {
-    localStorage.setItem(STORE, JSON.stringify(state.db));
+    localStorage.setItem(STORE, JSON.stringify({
+      v: 1,
+      groups: state.db.groups,
+      students: state.db.students,
+      sessions: state.db.sessions,
+      payments: state.db.payments,
+      tomb: state.tomb
+    }));
   } catch (e) {
     toast('مساحة التخزين على الموبايل اتملّت');
   }
+}
+
+// أي تعديل بياخد وقت، والمحذوف بيتسجل في قائمة الحذف علشان يتمسح من السيرفر كمان
+function persist() {
+  var now = new Date().toISOString();
+  var prev = state.snap || {};
+
+  TABLES.forEach(function (t) {
+    var before = prev[t] || {};
+    var seen = {};
+    state.db[t].forEach(function (r) {
+      seen[r.id] = true;
+      if (before[r.id] !== JSON.stringify(r)) {
+        if (!r.createdAt) r.createdAt = now;
+        r.updatedAt = now;
+        delete state.tomb[t][r.id];
+      }
+    });
+    Object.keys(before).forEach(function (id) {
+      if (!seen[id]) state.tomb[t][id] = { row: toRow(t, JSON.parse(before[id])), at: now };
+    });
+  });
+
+  state.snap = snapshot();
+  writeStore();
+  queueSync();
 }
 
 function group(id) {
@@ -304,7 +373,8 @@ function viewGroups() {
   var abs = absencesToday().length;
   var totals = monthTotals(state.month);
 
-  var html = topbar('دفتر المدرس', fmtDate(today()), null, 'sheet-backup', I.more);
+  var html = topbar('دفتر المدرس', fmtDate(today()), null, 'sheet-settings', I.more);
+  html += '<div id="syncbar">' + syncBarHTML() + '</div>';
   html += '<div class="hero"><div class="hero-stats">' +
     statBlock(numText(gs.length), 'مجموعة') +
     statBlock(numText(state.db.students.length), 'طالب') +
@@ -626,20 +696,62 @@ function sheetPayment(sh) {
   return sheetWrap(p ? 'تعديل دفع' : 'تسجيل دفع', body);
 }
 
-function sheetBackup() {
+function sheetSettings() {
   var d = state.db;
-  var body = '<p class="row-sub" style="margin-bottom:14px;white-space:normal;font-size:13.5px">البيانات محفوظة على الموبايل ده بس. خد نسخة كل فترة، ولو غيّرت الموبايل رجّعها بالاستيراد.</p>' +
+  var body = '';
+
+  if (state.code) {
+    body += '<div class="codebox">' +
+      '<div class="row-sub">كود المدرس</div>' +
+      '<div class="codeval">' + esc(prettyCode(state.code)) + '</div>' +
+      '<button class="btn ghost small" data-act="copy-code">انسخ الكود</button></div>' +
+      '<div class="hint" style="margin-top:-4px">اكتب الكود ده على أي موبايل تاني يفتح نفس التطبيق، وهتلاقي كل بياناتك. متديهوش لحد.</div>' +
+      '<div class="row-sub" style="margin:4px 0 10px;white-space:normal">' + syncLineHTML() + '</div>' +
+      '<button class="btn primary block" data-act="sync-now">' + I.upload + 'مزامنة الآن</button>';
+  } else {
+    body += '<p class="row-sub" style="white-space:normal;margin-bottom:14px">لسه البيانات على الموبايل بس. اعمل كود وهتتحفظ على النت وتفتحها من أي موبايل.</p>' +
+      '<button class="btn primary block" data-act="code-new">اعمل كود جديد</button>' +
+      '<button class="btn ghost block mt" data-act="code-have">عندي كود</button>';
+  }
+
+  body += '<div class="section-title">النسخة الاحتياطية <span>ملف على الموبايل</span></div>' +
     '<div class="mini">' +
     miniBlock(numText(d.groups.length), 'مجموعة') +
     miniBlock(numText(d.students.length), 'طالب') +
     miniBlock(numText(d.sessions.length), 'حصة') +
     miniBlock(numText(d.payments.length), 'دفعة') + '</div>' +
-    '<button class="btn primary block" data-act="export">' + I.download + 'تصدير نسخة احتياطية</button>' +
+    '<button class="btn ghost block" data-act="export">' + I.download + 'تصدير نسخة بملف</button>' +
     '<button class="btn ghost block mt" data-act="import">' + I.upload + 'استيراد من ملف</button>' +
     '<div class="hint" style="margin-top:12px">الاستيراد بيضيف اللي مش موجود، ومش بيمسح أي حاجة عندك.</div>' +
     '<button class="btn danger block" style="margin-top:14px" data-act="ask-clear">مسح كل البيانات</button>' +
     '<input id="f-import" type="file" accept="application/json,.json" hidden>';
-  return sheetWrap('النسخة الاحتياطية', body);
+
+  return sheetWrap('الإعدادات', body);
+}
+
+function sheetWelcome() {
+  var body = '<p style="font-size:14.5px;color:#43524F;line-height:1.7;margin-bottom:16px">' +
+    'بياناتك هتتحفظ على السيرفر، وتقدر تفتحها من أي موبايل بنفس الكود. ولو النت قطع، التطبيق بيكمل شغل عادي ويزامن لوحده لما يرجع.</p>' +
+    '<button class="btn primary block" data-act="code-new">اعمل كود جديد</button>' +
+    '<button class="btn ghost block mt" data-act="code-have">عندي كود</button>';
+  return sheetWrap('احفظ بياناتك على النت', body);
+}
+
+function sheetNewCode(sh) {
+  var body = '<p style="font-size:14.5px;color:#43524F;line-height:1.7;margin-bottom:14px">الكود ده هو مفتاح بياناتك. اكتبه على أي موبايل تاني تفتح بيه نفس البيانات.</p>' +
+    '<div class="codebox"><div class="codeval big">' + esc(prettyCode(sh.code)) + '</div></div>' +
+    '<div class="note">احفظ الكود في مكان آمن. لو ضاع، مفيش طريقة نرجّع البيانات على موبايل تاني.</div>' +
+    '<button class="btn primary block" data-act="code-done">تمام، حفظته</button>' +
+    '<button class="btn ghost block mt" data-act="copy-code">انسخ الكود</button>';
+  return sheetWrap('الكود بتاعك', body);
+}
+
+function sheetEnterCode(sh) {
+  var body = '<p class="row-sub" style="white-space:normal;margin-bottom:12px">اكتب الكود اللي أخدته من الموبايل التاني. البيانات هتنزل هنا، واللي على الموبايل ده هيتضاف معاها.</p>' +
+    '<label class="field"><span>الكود</span><input id="f-code" type="text" dir="ltr" placeholder="ABC-DEF-GHJ" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>' +
+    (sh.error ? '<div class="note">' + esc(sh.error) + '</div>' : '') +
+    '<button class="btn primary block" data-act="code-join">' + (sh.busy ? 'بيحاول...' : 'اربط الكود') + '</button>';
+  return sheetWrap('عندي كود', body);
 }
 
 function sheetConfirm(sh) {
@@ -654,7 +766,10 @@ function sheetHTML(sh) {
   if (sh.type === 'student') return sheetStudent(sh);
   if (sh.type === 'session') return sheetSession(sh);
   if (sh.type === 'payment') return sheetPayment(sh);
-  if (sh.type === 'backup') return sheetBackup();
+  if (sh.type === 'settings') return sheetSettings(sh);
+  if (sh.type === 'welcome') return sheetWelcome(sh);
+  if (sh.type === 'newcode') return sheetNewCode(sh);
+  if (sh.type === 'entercode') return sheetEnterCode(sh);
   if (sh.type === 'confirm') return sheetConfirm(sh);
   return '';
 }
@@ -882,10 +997,16 @@ function importFile(file) {
 }
 
 function clearAll() {
-  state.db = { v: 1, groups: [], students: [], sessions: [], payments: [] };
-  persist();
+  var now = new Date().toISOString();
+  TABLES.forEach(function (t) {
+    state.db[t].forEach(function (r) { state.tomb[t][r.id] = { row: toRow(t, r), at: now }; });
+    state.db[t] = [];
+  });
+  state.snap = snapshot();
+  writeStore();
   finishSheet('#/groups');
   toast('تم مسح كل البيانات');
+  syncNow();
 }
 
 document.addEventListener('change', function (e) {
@@ -916,7 +1037,15 @@ document.addEventListener('click', function (e) {
     openSheet({ type: 'payment', studentId: el.getAttribute('data-student'), month: state.month });
     return;
   }
-  if (act === 'sheet-backup') { openSheet({ type: 'backup' }); return; }
+  if (act === 'sheet-settings') { openSheet({ type: 'settings' }); return; }
+  if (act === 'sheet-welcome') { openSheet({ type: 'welcome' }); return; }
+  if (act === 'code-new') { makeCode(); return; }
+  if (act === 'code-have') { openSheet({ type: 'entercode', error: '', busy: false }); return; }
+  if (act === 'code-join') { joinCode(); return; }
+  if (act === 'code-force') { forceCode(el.getAttribute('data-code')); return; }
+  if (act === 'code-done') { finishSheet(null); toast('احفظ الكود في مكان آمن'); return; }
+  if (act === 'copy-code') { copyCode(); return; }
+  if (act === 'sync-now') { syncNow(); return; }
 
   if (act === 'save-group') { saveGroup(); return; }
   if (act === 'save-student') { saveStudent(); return; }
@@ -966,6 +1095,18 @@ function init() {
     }
   });
 
+  window.addEventListener('online', function () {
+    updateSyncBar();
+    syncNow();
+  });
+  window.addEventListener('offline', updateSyncBar);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') syncNow();
+  });
+  setInterval(function () {
+    if (document.visibilityState === 'visible') syncNow();
+  }, 60000);
+
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(function () { });
   }
@@ -974,7 +1115,368 @@ function init() {
       navigator.serviceWorker.register('sw.js').catch(function () { });
     });
   }
+
   draw();
+
+  if (!state.code) {
+    setTimeout(function () {
+      if (!state.code && !state.sheet) openSheet({ type: 'welcome' });
+    }, 500);
+  } else {
+    syncNow();
+  }
+}
+
+// ===== السيرفر والمزامنة =====
+
+function normCode(v) {
+  return String(v || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+}
+
+function prettyCode(v) {
+  return normCode(v).replace(/(.{3})(?=.)/g, '$1-');
+}
+
+function genCode() {
+  var abc = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  var buf = new Uint32Array(9);
+  var i;
+  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(buf);
+  else for (i = 0; i < 9; i++) buf[i] = Math.floor(Math.random() * 4294967295);
+  var out = '';
+  for (i = 0; i < 9; i++) out += abc.charAt(buf[i] % abc.length);
+  return out;
+}
+
+function online() {
+  return navigator.onLine !== false;
+}
+
+function toRow(t, r) {
+  if (t === 'groups') {
+    return { id: r.id, name: r.name, fee: Number(r.fee) || 0, created_at: r.createdAt, updated_at: r.updatedAt, deleted: false };
+  }
+  if (t === 'students') {
+    return { id: r.id, group_id: r.groupId, name: r.name, phone: r.phone || '', created_at: r.createdAt, updated_at: r.updatedAt, deleted: false };
+  }
+  if (t === 'sessions') {
+    return { id: r.id, group_id: r.groupId, date: r.date, records: r.records || {}, created_at: r.createdAt, updated_at: r.updatedAt, deleted: false };
+  }
+  return {
+    id: r.id, group_id: r.groupId, student_id: r.studentId, month: r.month,
+    amount: Number(r.amount) || 0, date: r.date, note: r.note || '',
+    created_at: r.createdAt, updated_at: r.updatedAt, deleted: false
+  };
+}
+
+function fromRow(t, row) {
+  if (t === 'groups') {
+    return { id: row.id, name: row.name, fee: Number(row.fee) || 0, createdAt: row.created_at, updatedAt: row.updated_at };
+  }
+  if (t === 'students') {
+    return { id: row.id, groupId: row.group_id, name: row.name, phone: row.phone || '', createdAt: row.created_at, updatedAt: row.updated_at };
+  }
+  if (t === 'sessions') {
+    return { id: row.id, groupId: row.group_id, date: row.date, records: row.records || {}, createdAt: row.created_at, updatedAt: row.updated_at };
+  }
+  return {
+    id: row.id, groupId: row.group_id, studentId: row.student_id, month: row.month,
+    amount: Number(row.amount) || 0, date: row.date, note: row.note || '',
+    createdAt: row.created_at, updatedAt: row.updated_at
+  };
+}
+
+function api(method, path, body, prefer, code) {
+  var useCode = code === undefined ? state.code : code;
+  var headers = {
+    apikey: SUPABASE_KEY,
+    Authorization: 'Bearer ' + SUPABASE_KEY,
+    'x-teacher-code': useCode
+  };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (prefer) headers.Prefer = prefer;
+
+  return fetch(SUPABASE_URL + '/rest/v1' + path, {
+    method: method,
+    headers: headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store'
+  }).then(function (res) {
+    if (!res.ok) {
+      return res.text().then(function (txt) {
+        var msg = 'HTTP ' + res.status;
+        try { msg = JSON.parse(txt).message || msg; } catch (e) { }
+        var err = new Error(msg);
+        err.status = res.status;
+        throw err;
+      });
+    }
+    if (res.status === 204) return null;
+    var ct = res.headers.get('content-type') || '';
+    if (ct.indexOf('json') < 0) return null;
+    return res.json();
+  });
+}
+
+function pushAll() {
+  var jobs = TABLES.map(function (t) {
+    var rows = state.db[t].map(function (r) { return toRow(t, r); });
+    Object.keys(state.tomb[t]).forEach(function (id) {
+      var item = state.tomb[t][id];
+      var row = {};
+      Object.keys(item.row).forEach(function (k) { row[k] = item.row[k]; });
+      row.deleted = true;
+      row.updated_at = item.at;
+      rows.push(row);
+    });
+    if (!rows.length) return Promise.resolve();
+    return api('POST', '/' + t + '?on_conflict=id', rows, 'resolution=merge-duplicates,return=minimal');
+  });
+  return Promise.all(jobs);
+}
+
+function mergeTable(t, rows) {
+  var changed = false;
+  var byId = {};
+  var serverById = {};
+  state.db[t].forEach(function (r) { byId[r.id] = r; });
+  rows.forEach(function (row) { serverById[row.id] = row; });
+
+  var keep = [];
+  state.db[t].forEach(function (rec) {
+    var row = serverById[rec.id];
+    if (!row) { keep.push(rec); return; }
+    var sUp = Date.parse(row.updated_at) || 0;
+    var lUp = Date.parse(rec.updatedAt) || 0;
+    if (row.deleted) {
+      if (sUp >= lUp) {
+        state.tomb[t][rec.id] = { row: toRow(t, rec), at: row.updated_at };
+        changed = true;
+        return;
+      }
+      keep.push(rec);
+      return;
+    }
+    if (sUp > lUp) {
+      keep.push(fromRow(t, row));
+      changed = true;
+    } else {
+      keep.push(rec);
+    }
+  });
+
+  rows.forEach(function (row) {
+    if (row.deleted) {
+      if (!state.tomb[t][row.id]) {
+        var copy = {};
+        ['id', 'group_id', 'student_id', 'name', 'phone', 'fee', 'date', 'records', 'month', 'amount', 'note', 'created_at', 'updated_at'].forEach(function (k) {
+          if (row[k] !== undefined && row[k] !== null) copy[k] = row[k];
+        });
+        copy.deleted = true;
+        state.tomb[t][row.id] = { row: copy, at: row.updated_at };
+      }
+      return;
+    }
+    if (!byId[row.id]) {
+      keep.push(fromRow(t, row));
+      changed = true;
+    }
+  });
+
+  state.db[t] = keep;
+  return changed;
+}
+
+function pullAll() {
+  return Promise.all(TABLES.map(function (t) {
+    return api('GET', '/' + t + '?select=*').then(function (rows) {
+      return { table: t, rows: rows || [] };
+    });
+  })).then(function (all) {
+    var changed = false;
+    all.forEach(function (item) {
+      if (mergeTable(item.table, item.rows)) changed = true;
+    });
+    if (changed) {
+      state.snap = snapshot();
+      writeStore();
+      draw();
+    }
+  });
+}
+
+var syncTimer = null;
+var syncing = false;
+
+function queueSync() {
+  if (!state.code || !online()) {
+    updateSyncBar();
+    return;
+  }
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(function () { syncNow(); }, 1500);
+}
+
+function syncNow() {
+  if (!state.code) {
+    updateSyncBar();
+    return Promise.resolve();
+  }
+  if (!online()) {
+    state.sync = { state: 'offline', at: state.sync.at, msg: '' };
+    updateSyncBar();
+    return Promise.resolve();
+  }
+  if (syncing) return Promise.resolve();
+
+  syncing = true;
+  state.sync = { state: 'busy', at: state.sync.at, msg: '' };
+  updateSyncBar();
+
+  return pushAll()
+    .then(function () { return pullAll(); })
+    .then(function () {
+      state.sync = { state: 'ok', at: Date.now(), msg: '' };
+    })
+    .catch(function (err) {
+      state.sync = { state: 'error', at: state.sync.at, msg: serverErrorText(err) };
+    })
+    .then(function () {
+      syncing = false;
+      updateSyncBar();
+      if (state.sheet && state.sheet.type === 'settings') {
+        lastSheetKey = '';
+        draw();
+      }
+    });
+}
+
+function serverErrorText(err) {
+  var m = String((err && err.message) || '');
+  if (m.indexOf('Could not find the table') >= 0) return 'السيرفر لسه مش متظبط';
+  if (err && err.status === 401) return 'مفتاح السيرفر مش مقبول';
+  if (m.indexOf('Failed to fetch') >= 0) return 'مش قادر أوصل للسيرفر';
+  return m || 'حصلت مشكلة في المزامنة';
+}
+
+function timeAgo(ts) {
+  if (!ts) return 'لسه';
+  var d = Math.round((Date.now() - ts) / 1000);
+  if (d < 40) return 'دلوقتي';
+  if (d < 3600) return 'من ' + Math.round(d / 60) + ' دقيقة';
+  return new Date(ts).toLocaleTimeString('ar-EG-u-nu-latn', { hour: '2-digit', minute: '2-digit' });
+}
+
+function syncBarHTML() {
+  if (!state.code) {
+    return '<button class="syncbar warn" data-act="sheet-welcome"><span class="dot"></span>مش مربوط بسيرفر · دوس لتحفظ بياناتك على النت</button>';
+  }
+  var s = state.sync;
+  if (s.state === 'busy') return '<div class="syncbar"><span class="dot"></span>بيحفظ على السيرفر...</div>';
+  if (s.state === 'error') return '<button class="syncbar err" data-act="sheet-settings"><span class="dot"></span>مش متزامن · ' + esc(s.msg) + '</button>';
+  if (!online()) return '<button class="syncbar" data-act="sheet-settings"><span class="dot"></span>من غير إنترنت · البيانات محفوظة على الموبايل</button>';
+  if (s.state === 'ok') return '<button class="syncbar ok" data-act="sheet-settings"><span class="dot"></span>متزامن · ' + timeAgo(s.at) + '</button>';
+  return '<button class="syncbar" data-act="sheet-settings"><span class="dot"></span>جاهز للمزامنة</button>';
+}
+
+function syncLineHTML() {
+  var s = state.sync;
+  if (!state.code) return 'مش مربوط بسيرفر';
+  if (!online()) return 'من غير إنترنت · آخر مزامنة ' + timeAgo(s.at);
+  if (s.state === 'busy') return 'بيزامن دلوقتي...';
+  if (s.state === 'error') return 'آخر محاولة فشلت: ' + esc(s.msg);
+  if (s.state === 'ok') return 'متزامن · آخر مزامنة ' + timeAgo(s.at);
+  return 'جاهز للمزامنة';
+}
+
+function updateSyncBar() {
+  var el = document.getElementById('syncbar');
+  if (el) el.innerHTML = syncBarHTML();
+}
+
+function copyCode() {
+  var c = prettyCode(state.code);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(c).then(function () {
+      toast('تم نسخ الكود');
+    }, function () {
+      toast('الكود: ' + c);
+    });
+  } else {
+    toast('الكود: ' + c);
+  }
+}
+
+function setCode(code) {
+  state.code = code;
+  try { localStorage.setItem(CODE_KEY, code); } catch (e) { }
+}
+
+function makeCode() {
+  setCode(genCode());
+  state.sheet = { type: 'newcode', code: state.code };
+  draw();
+  syncNow();
+}
+
+function applyCode(code) {
+  setCode(code);
+  state.sync = { state: 'idle', at: 0, msg: '' };
+  return pullAll()
+    .then(function () { return pushAll(); })
+    .then(function () {
+      state.sync = { state: 'ok', at: Date.now(), msg: '' };
+      updateSyncBar();
+    });
+}
+
+function joinCode() {
+  var input = document.getElementById('f-code');
+  var code = normCode(input ? input.value : '');
+  if (code.length !== 9) {
+    state.sheet = { type: 'entercode', error: 'الكود لازم 9 حروف وأرقام', busy: false };
+    draw();
+    return;
+  }
+  if (!online()) {
+    state.sheet = { type: 'entercode', error: 'محتاج نت مرة واحدة علشان تجيب البيانات', busy: false };
+    draw();
+    return;
+  }
+
+  state.sheet = { type: 'entercode', busy: true };
+  draw();
+
+  api('GET', '/groups?select=id&limit=1', undefined, undefined, code).then(function (rows) {
+    if (!rows || !rows.length) {
+      state.sheet = {
+        type: 'confirm',
+        title: 'مفيش بيانات على الكود ده',
+        text: 'الكود ده مفيهوش أي بيانات على السيرفر. لو متأكد إنه صح هنبدأ بيه من الأول. لو الكود غلط، ارجع واكتبه تاني.',
+        label: 'ابدأ بالكود ده',
+        act: 'code-force',
+        data: ' data-code="' + code + '"'
+      };
+      draw();
+      return;
+    }
+    return applyCode(code).then(function () {
+      finishSheet('#/groups');
+      toast('تم ربط الكود ونزّلت البيانات');
+    });
+  }).catch(function (err) {
+    state.sheet = { type: 'entercode', error: serverErrorText(err), busy: false };
+    draw();
+  });
+}
+
+function forceCode(code) {
+  applyCode(code).then(function () {
+    finishSheet('#/groups');
+    toast('تم ربط الكود');
+  }).catch(function (err) {
+    toast(serverErrorText(err));
+  });
 }
 
 init();
