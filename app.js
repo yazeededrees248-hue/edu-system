@@ -284,6 +284,7 @@ function parseHash() {
   if (p[0] === 'attendance') return { name: 'attendance' };
   if (p[0] === 'payments') return { name: 'payments', id: p[1] || null };
   if (p[0] === 'requests') return { name: 'requests' };
+  if (p[0] === 'signup') return { name: 'signup' };
   if (p[0] === 'groups') return { name: 'groups' };
   return { name: 'home' };
 }
@@ -295,10 +296,11 @@ function nav(hash) {
 var lastSheetKey = '';
 function draw() {
   var v = parseHash();
-  var side = v.name === 'home' ? 'student' : 'teacher';
+  var side = (v.name === 'home' || v.name === 'signup') ? 'student' : 'teacher';
 
   if (!state.auth) {
-    document.getElementById('app').innerHTML = side === 'teacher' ? viewAuth() : viewStudentAuth();
+    document.getElementById('app').innerHTML = v.name === 'signup' ? viewStudentAuth()
+      : (side === 'teacher' ? viewAuth() : viewStart());
     if (lastSheetKey !== '') {
       document.getElementById('sheet').innerHTML = '';
       lastSheetKey = '';
@@ -858,9 +860,23 @@ function studentSyncLine() {
   return 'آخر تحديث ' + timeAgo(state.studentAt);
 }
 
+function viewStart() {
+  var html = '<div class="topbar"><div class="grow"><h1>دفتر المدرس</h1>' +
+    '<div class="sub">مجموعات · حضور · مدفوعات</div></div></div>';
+  html += '<div class="hero auth-hero"><div class="auth-title">انت مين؟</div>' +
+    '<div class="auth-sub">اختار مرة واحدة، وكل واحد هيدخل على واجهته.</div></div>';
+  html += '<button class="btn primary block" data-act="nav" data-hash="#/signup">تسجيل كطالب</button>';
+  html += '<div class="hint" style="margin:8px 0 16px">الطالب بيدخل بجوجل، بيكتب رقمه ومرحلته، وبعدها يطلب ينضم لمجموعة.</div>';
+  html += '<button class="btn ghost block" data-act="nav" data-hash="#/groups">تسجيل كمدرس</button>';
+  html += '<div class="hint" style="margin-top:8px">المدرس بيدخل بحسابه، وبيقبل الطلبات ويدير الحضور والمدفوعات.</div>';
+  return html;
+}
+
 function viewStudentAuth() {
   var f = state.authForm;
-  var html = '<div class="topbar"><div class="grow"><h1>حساب الطالب</h1>' +
+  var html = '<div class="topbar">' +
+    '<button class="icon-btn" data-act="nav" data-hash="#/">' + I.back + '</button>' +
+    '<div class="grow"><h1>تسجيل كطالب</h1>' +
     '<div class="sub">سجّل بجوجل، اختار مجموعتك، والمدرس يوافق</div></div></div>';
   html += '<div class="hero auth-hero"><div class="auth-title">ادخل بجوجل</div>' +
     '<div class="auth-sub">بعد ما تدخل هنسألك على رقم تليفونك ومرحلتك، وبعدها تشوف المجموعات المتاحة في مرحلتك وتطلب تنضم.</div></div>';
@@ -868,7 +884,6 @@ function viewStudentAuth() {
   if (f.notice) html += '<div class="note ok">' + esc(f.notice) + '</div>';
   html += '<button class="btn primary block google-btn" data-act="student-google"><span class="gicon">G</span>الدخول بجوجل</button>';
   html += '<div class="hint" style="margin-top:10px">لو أول مرة، جوجل بيعمل الحساب على طول بنفس الإيميل.</div>';
-  html += '<button class="btn ghost block mt" data-act="nav" data-hash="#/groups">دخول المدرس</button>';
   return html;
 }
 
@@ -1153,7 +1168,7 @@ function decideRequest(id, accept) {
 function detectMode() {
   if (!state.auth || !online()) return Promise.resolve();
   var v = parseHash();
-  var side = v.name === 'home' ? 'student' : 'teacher';
+  var side = (v.name === 'home' || v.name === 'signup') ? 'student' : 'teacher';
 
   return rpc('student_state', {}).then(function (data) {
     var st = data || {};
@@ -1229,7 +1244,7 @@ function viewAuth() {
     '<div class="hint" style="margin-top:8px">لو أول مرة، جوجل بيعمل الحساب على طول بنفس الإيميل.</div>';
 
   html += '<div class="hint" style="margin-top:14px">بياناتك بتتحفظ على السيرفر وبتفتح من أي موبايل بنفس الحساب. ولو النت قطع، التطبيق بيكمل شغل عادي ويزامن لوحده لما يرجع.</div>';
-  html += '<button class="btn ghost block mt" data-act="nav" data-hash="#/">لو انت طالب، ارجع لصفحة الطالب</button>';
+  html += '<button class="btn ghost block mt" data-act="nav" data-hash="#/">رجوع</button>';
   return html;
 }
 
