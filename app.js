@@ -1377,7 +1377,7 @@ function oauthReturn() {
     var verifier = '';
     try { verifier = localStorage.getItem(PKCE_KEY) || ''; } catch (e) { }
     history.replaceState(null, '', location.pathname + '#/groups');
-    if (!verifier) return { error: 'كمّل الدخول بجوجل من زرار "الدخول بجوجل" في التطبيق' };
+    if (!verifier) return { error: 'الدخول بجوجل بدأ من مكان تاني. لو التطبيق مفتوح من الأيقونة على الآيفون، افتحه من المتصفح وجرب تاني، أو ادخل بالإيميل وكلمة السر.' };
     return { pkce: decodeURIComponent(m[1]), verifier: verifier };
   }
   return null;
