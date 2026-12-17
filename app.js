@@ -1872,7 +1872,10 @@ function rpc(fn, args) {
 function pushAll() {
   var jobs = TABLES.map(function (t) {
     var rows = state.db[t].map(function (r) { return toRow(t, r); });
+    var live = {};
+    state.db[t].forEach(function (r) { live[r.id] = true; });
     Object.keys(state.tomb[t]).forEach(function (id) {
+      if (live[id]) { delete state.tomb[t][id]; return; }
       var item = state.tomb[t][id];
       var row = toRow(t, item.row || {});
       row.id = id;
@@ -1929,6 +1932,7 @@ function mergeTable(t, rows) {
       return;
     }
     if (!byId[row.id]) {
+      if (state.tomb[t][row.id]) delete state.tomb[t][row.id];
       keep.push(fromRow(t, row));
       changed = true;
     }
